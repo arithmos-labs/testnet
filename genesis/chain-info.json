@@ -1,0 +1,13 @@
+{
+  "name": "Arithmos Testnet",
+  "chain": "ARITHM",
+  "chainId": 7777001,
+  "networkId": 7777001,
+  "nativeCurrency": { "name": "Test Arithmos", "symbol": "tARITHM", "decimals": 18 },
+  "rpc": ["https://testnet-rpc.arithmos.fun"],
+  "faucets": ["https://faucet.arithmos.fun"],
+  "explorers": [{ "name": "Arithmos Testnet Explorer", "url": "https://testnet-explorer.arithmos.fun", "standard": "EIP3091" }],
+  "infoURL": "https://arithmos.fun",
+  "consensus": "QBFT, 2-second blocks",
+  "testnet": true
+}

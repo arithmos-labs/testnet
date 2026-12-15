@@ -1,0 +1,51 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, stat, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { ClaimLedger, loadOrCreateWallet, readConfig, waitText, startFaucet } from "./server.mjs";
+
+test("the faucet key is created once on the volume with owner-only access", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "faucet-"));
+  const first = await loadOrCreateWallet(dir);
+  const second = await loadOrCreateWallet(dir);
+  assert.equal(first.address, second.address);
+  assert.equal((await stat(path.join(dir, "key"))).mode & 0o777, 0o600);
+});
+
+test("a wallet waits out the window before claiming again", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "faucet-"));
+  let now = 1_000;
+  const ledger = new ClaimLedger(path.join(dir, "claims.json"), 24 * 3_600_000, () => now);
+  assert.equal(ledger.waitMs("a:0xabc"), 0);
+  await ledger.record(["a:0xabc", "ip:1.2.3.4"]);
+  now += 3_600_000;
+  assert.equal(ledger.waitMs("a:0xabc"), 23 * 3_600_000);
+  assert.equal(waitText(ledger.waitMs("ip:1.2.3.4")), "23h 0m");
+  now += 23 * 3_600_000;
+  assert.equal(ledger.waitMs("a:0xabc"), 0);
+  const reloaded = new ClaimLedger(path.join(dir, "claims.json"), 24 * 3_600_000, () => now);
+  await reloaded.load();
+  assert.ok(JSON.parse(await readFile(path.join(dir, "claims.json"), "utf8"))["a:0xabc"]);
+});
+
+test("config rejects a bad amount", () => {
+  assert.throws(() => readConfig({ FAUCET_AMOUNT: "-1" }), /positive/);
+  assert.equal(readConfig({}).amount, "10");
+});
+
+test("without an RPC the page loads and claims are refused politely", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "faucet-"));
+  const server = await startFaucet({ ...readConfig({}), host: "127.0.0.1", port: 0, dataDir: dir });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const page = await (await fetch(base)).text();
+    assert.match(page, /Send 10 tARITHM/);
+    assert.doesNotMatch(page, /__AMOUNT__/);
+    const status = await (await fetch(`${base}/api/status`)).json();
+    assert.equal(status.chainId, 7777001);
+    assert.equal(status.available, false);
+    const claim = await fetch(`${base}/api/claim`, { method: "POST", body: JSON.stringify({ address: "0x" + "1".repeat(40) }) });
+    assert.equal(claim.status, 503);
+  } finally { server.close(); }
+});

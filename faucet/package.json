@@ -1,0 +1,12 @@
+{
+  "name": "arithmos-testnet-faucet",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "ethers": "^6.17.0"
+  }
+}
