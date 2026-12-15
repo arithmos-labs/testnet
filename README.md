@@ -2,6 +2,8 @@
 
 A public test network for Arithmos. It runs the same Hyperledger Besu QBFT setup as mainnet: 2-second blocks, the same consensus settings and the same block reward schedule. It uses its own Chain ID and a test coin with no value.
 
+Arithmos is building toward PQAI-safe consensus and execution layers: post-quantum validator signing will follow the post-quantum work for QBFT in Hyperledger Besu.
+
 Use it to try wallets, contracts and apps before you go to [mainnet](https://github.com/arithmos-labs/arithmos-node).
 
 | | |
