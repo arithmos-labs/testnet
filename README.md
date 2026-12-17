@@ -11,7 +11,7 @@ Use it to try wallets, contracts and apps before you go to [mainnet](https://git
 | Network | Arithmos Testnet |
 | Chain ID | `7777001` (`0x76aae9`) |
 | Native coin | `tARITHM`, 18 decimals, no value |
-| Consensus | QBFT, 2-second blocks |
+| Consensus | QBFT, 2-second blocks, one validator |
 | Public RPC | https://testnet-rpc.arithmos.fun |
 | Explorer | https://testnet-explorer.arithmos.fun |
 | Faucet | https://faucet.arithmos.fun |
@@ -50,7 +50,9 @@ sha256sum genesis/testnet.json
 
 ## Nodes
 
-Testnet validators are run by Arithmos Labs. Testnet does not take outside validators and pays no real rewards. Joining the testnet with your own node is not open yet. To run a node or a validator, see [arithmos-node](https://github.com/arithmos-labs/arithmos-node) for mainnet.
+Since block 101,900 the testnet runs on one validator, `0xc26fa8ddbd6a7a6103136ba02de587306a3716db`, run by Arithmos Labs. The other three genesis validators were voted out of the validator set with QBFT votes and are no longer online. The genesis is unchanged, so its checksum above still holds, and nodes that sync from block 0 follow the change on chain.
+
+Testnet does not take outside validators and pays no real rewards. Joining the testnet with your own node is not open yet. To run a node or a validator, see [arithmos-node](https://github.com/arithmos-labs/arithmos-node) for mainnet.
 
 ## Faucet
 
