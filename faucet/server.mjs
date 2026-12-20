@@ -6,7 +6,7 @@ import { readFile, writeFile, rename, mkdir, chmod } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { JsonRpcProvider, Wallet, getAddress, isAddress, parseEther, formatEther } from "ethers";
+import { JsonRpcProvider, Wallet, getAddress, isAddress, parseEther, parseUnits, formatEther } from "ethers";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const TESTNET_CHAIN_ID = 7777001;
@@ -92,6 +92,27 @@ export function waitText(ms) {
   return hours ? `${hours}h ${minutes}m` : `${minutes}m`;
 }
 
+// Besu validators skip transactions priced under their minimum gas price (1,000 wei unless set),
+// and the testnet base fee is only a few wei, so wallet-style fee estimates (base x 2, tip 0) never get mined.
+// The faucet pays a fixed 1 gwei tip on top of twice the current base fee.
+export const PRIORITY_FEE = parseUnits("1", "gwei");
+export function faucetFees(baseFeePerGas) {
+  const base = typeof baseFeePerGas === "bigint" ? baseFeePerGas : 0n;
+  return { maxPriorityFeePerGas: PRIORITY_FEE, maxFeePerGas: base * 2n + PRIORITY_FEE };
+}
+
+// Nonces come from mined transactions, not the pending pool, so a send that was stuck below the minimum
+// gas price is replaced by the next claim instead of blocking every claim after it.
+export class NonceKeeper {
+  constructor(readMinedCount) { this.read = readMinedCount; this.next = null; }
+  async take() {
+    const mined = await this.read();
+    this.next = this.next === null ? mined : Math.max(this.next, mined);
+    return this.next++;
+  }
+  reset() { this.next = null; }
+}
+
 export async function startFaucet(config = readConfig()) {
   const wallet = await loadOrCreateWallet(config.dataDir);
   console.log(`Faucet address: ${wallet.address}`);
@@ -101,6 +122,7 @@ export async function startFaucet(config = readConfig()) {
   const signer = provider ? wallet.connect(provider) : null;
   const page = await readFile(path.join(here, "public", "index.html"), "utf8");
   let queue = Promise.resolve();
+  const nonces = signer ? new NonceKeeper(() => provider.getTransactionCount(wallet.address, "latest")) : null;
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://faucet");
@@ -132,7 +154,15 @@ export async function startFaucet(config = readConfig()) {
         const run = queue.then(async () => {
           const again = Math.max(ledger.waitMs(`a:${to.toLowerCase()}`), ledger.waitMs(`ip:${ip}`));
           if (again > 0) return { wait: again };
-          const tx = await signer.sendTransaction({ to, value: parseEther(config.amount) });
+          const block = await provider.getBlock("latest");
+          const nonce = await nonces.take();
+          let tx;
+          try {
+            tx = await signer.sendTransaction({ to, value: parseEther(config.amount), nonce, gasLimit: 21_000n, type: 2, ...faucetFees(block?.baseFeePerGas) });
+          } catch (error) {
+            nonces.reset();
+            throw error;
+          }
           await ledger.record([`a:${to.toLowerCase()}`, `ip:${ip}`]);
           return { tx };
         });

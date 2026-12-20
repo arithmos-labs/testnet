@@ -73,6 +73,16 @@ FAUCET_RPC_URL=https://testnet-rpc.arithmos.fun FAUCET_DATA_DIR=./data node serv
 | `FAUCET_DATA_DIR` | `/var/lib/faucet` | Signing key and claim records |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | none | Optional Cloudflare check before each claim |
 
+The faucet pays a 1 gwei priority fee on top of twice the base fee, and takes nonces from mined transactions, so a send that never got mined is replaced by the next claim.
+
+## Gas price
+
+The testnet validator and full node accept any gas price, so transactions priced from the testnet's few-wei base fee are mined. From scripts, a 1 gwei priority fee always clears:
+
+```sh
+cast send --priority-gas-price 1gwei --rpc-url https://testnet-rpc.arithmos.fun ...
+```
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

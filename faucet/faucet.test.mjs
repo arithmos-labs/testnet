@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, stat, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { ClaimLedger, loadOrCreateWallet, readConfig, waitText, startFaucet } from "./server.mjs";
+import { ClaimLedger, NonceKeeper, PRIORITY_FEE, faucetFees, loadOrCreateWallet, readConfig, waitText, startFaucet } from "./server.mjs";
 
 test("the faucet key is created once on the volume with owner-only access", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "faucet-"));
@@ -48,4 +48,23 @@ test("without an RPC the page loads and claims are refused politely", async () =
     const claim = await fetch(`${base}/api/claim`, { method: "POST", body: JSON.stringify({ address: "0x" + "1".repeat(40) }) });
     assert.equal(claim.status, 503);
   } finally { server.close(); }
+});
+
+test("faucet fees clear the validators' minimum gas price even when the base fee is a few wei", () => {
+  const fees = faucetFees(7n);
+  assert.equal(fees.maxPriorityFeePerGas, PRIORITY_FEE);
+  assert.equal(fees.maxFeePerGas, 14n + PRIORITY_FEE);
+  assert.ok(fees.maxFeePerGas >= 1000n);
+  assert.equal(faucetFees(undefined).maxFeePerGas, PRIORITY_FEE);
+});
+
+test("nonces follow mined transactions, so a stuck send is replaced", async () => {
+  let mined = 0;
+  const keeper = new NonceKeeper(async () => mined);
+  assert.equal(await keeper.take(), 0);   // replaces the stuck nonce 0
+  assert.equal(await keeper.take(), 1);   // the next claim does not wait for the first to be mined
+  mined = 5;
+  assert.equal(await keeper.take(), 5);   // catches up with sends made elsewhere
+  keeper.reset(); mined = 6;
+  assert.equal(await keeper.take(), 6);
 });
