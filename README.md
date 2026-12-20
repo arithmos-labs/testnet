@@ -2,7 +2,7 @@
 
 A public test network for Arithmos. It runs the same Hyperledger Besu QBFT setup as mainnet: 2-second blocks, the same consensus settings and the same block reward schedule. It uses its own Chain ID and a test coin with no value.
 
-Arithmos is building toward PQAI-safe consensus and execution layers: post-quantum validator signing will follow the post-quantum work for QBFT in Hyperledger Besu.
+Arithmos is building toward PQAI-safe consensus and execution layers. User Ledger actions are already signed with ML-DSA-87. For the chain itself, Consensys, which maintains Besu, has [committed to making QBFT post-quantum ready](https://consensys.com/blog/our-post-quantum-commitment-to-enterprise-besu), with post-quantum accounts for QBFT planned for 2027; post-quantum validator signing follows that work.
 
 Use it to try wallets, contracts and apps before you go to [mainnet](https://github.com/arithmos-labs/arithmos-node).
 
