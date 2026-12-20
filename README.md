@@ -84,6 +84,19 @@ The testnet validator and full node accept any gas price, so transactions priced
 cast send --priority-gas-price 1gwei --rpc-url https://testnet-rpc.arithmos.fun ...
 ```
 
+## Testnet bridge
+
+[testnet-bridge.arithmos.fun](https://testnet-bridge.arithmos.fun) connects Arithmos Testnet to Ethereum's Hegotá devnet-0 (Chain ID `705632405`). It is a testnet Ledger with no wallet needed: anyone can claim tETH, tUSD and tARITHM once a day, send them between Ledgers, bridge them both ways and send them to a wallet. Every action is signed with an ML-DSA-87 key made in the browser. A coin away from its home chain is an ERC-20 under its own name, minted only by the bridge.
+
+| Contract | Chain | Address |
+| --- | --- | --- |
+| Bridge | Arithmos Testnet | `0xa1b96770ff265Fc98D8ecee71C865aA73F60CA76` |
+| Bridge | Hegotá devnet-0 | `0xBa2F638d2614E3BC26253605E3C43994458cD33D` |
+| tUSD | Hegotá devnet-0 | `0xB23dc6C7b0c80870EB342505b6Aa92fe7b1082Ab` |
+| tARITHM (ERC-20) | Hegotá devnet-0 | `0xD0A2a57b8c7F30B90922aB5956bD013E7130c88B` |
+| tETH (ERC-20) | Arithmos Testnet | `0x2dE00BD78f1b9c3E8B501FafEAbF44FD86f2b716` |
+| tUSD (ERC-20) | Arithmos Testnet | `0x189745bA4a89496c6D17aC61033ce9c2fe4cF111` |
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
