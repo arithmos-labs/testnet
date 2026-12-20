@@ -72,6 +72,7 @@ FAUCET_RPC_URL=https://testnet-rpc.arithmos.fun FAUCET_DATA_DIR=./data node serv
 | `FAUCET_WINDOW_HOURS` | `24` | Wait between claims per wallet and per IP |
 | `FAUCET_DATA_DIR` | `/var/lib/faucet` | Signing key and claim records |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | none | Optional Cloudflare check before each claim |
+| `FAUCET_GRANT_TO`, `FAUCET_GRANT_AMOUNT` | none | One-time tARITHM grant to an address (for example the testnet bridge deployer). Sent once per address and amount; recorded on the volume. |
 
 The faucet pays a 1 gwei priority fee on top of twice the base fee, and takes nonces from mined transactions, so a send that never got mined is replaced by the next claim.
 

@@ -68,3 +68,21 @@ test("nonces follow mined transactions, so a stuck send is replaced", async () =
   keeper.reset(); mined = 6;
   assert.equal(await keeper.take(), 6);
 });
+
+test("the operator grant is sent once per address and amount", async () => {
+  const { sendGrantOnce } = await import("./server.mjs");
+  const { mkdtemp } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const dataDir = await mkdtemp(path.join(tmpdir(), "grant-"));
+  const to = "0x00000000000000000000000000000000000000aa";
+  let sends = 0;
+  const send = async () => { sends += 1; return `0x${String(sends).padStart(64, "0")}`; };
+  assert.equal(await sendGrantOnce({ dataDir, to: "", amount: "1", send }), null);
+  const first = await sendGrantOnce({ dataDir, to, amount: "1010000", send });
+  assert.equal(first.already, false);
+  const second = await sendGrantOnce({ dataDir, to, amount: "1010000", send });
+  assert.deepEqual([second.already, second.hash, sends], [true, first.hash, 1]);
+  await sendGrantOnce({ dataDir, to, amount: "5", send });
+  assert.equal(sends, 2);
+  await assert.rejects(sendGrantOnce({ dataDir, to: "nope", amount: "1", send }));
+});

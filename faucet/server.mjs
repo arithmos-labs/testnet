@@ -27,6 +27,8 @@ export function readConfig(env = process.env) {
     publicRpcUrl: env.FAUCET_PUBLIC_RPC_URL || "https://testnet-rpc.arithmos.fun",
     turnstileSiteKey: env.TURNSTILE_SITE_KEY?.trim() || "",
     turnstileSecret: env.TURNSTILE_SECRET_KEY?.trim() || "",
+    grantTo: env.FAUCET_GRANT_TO?.trim() || "",
+    grantAmount: env.FAUCET_GRANT_AMOUNT?.trim() || "",
   };
 }
 
@@ -113,6 +115,24 @@ export class NonceKeeper {
   reset() { this.next = null; }
 }
 
+// A one-time operator grant (for example, tARITHM for the testnet bridge pool), set with FAUCET_GRANT_TO and
+// FAUCET_GRANT_AMOUNT. Each address and amount pair is sent once; the hash is kept in grants.json on the volume,
+// so restarts and redeploys do not send it again.
+export async function sendGrantOnce({ dataDir, to, amount, send }) {
+  if (!to || !amount) return null;
+  if (!isAddress(to)) throw new Error("FAUCET_GRANT_TO must be a 0x address.");
+  if (!/^\d+(\.\d+)?$/.test(amount) || Number(amount) <= 0) throw new Error("FAUCET_GRANT_AMOUNT must be a positive number.");
+  const file = path.join(dataDir, "grants.json");
+  let grants = {};
+  try { grants = JSON.parse(await readFile(file, "utf8")); } catch (error) { if (error.code !== "ENOENT") throw error; }
+  const key = `${getAddress(to)}:${amount}`;
+  if (grants[key]) return { hash: grants[key], already: true };
+  const hash = await send(getAddress(to), parseEther(amount));
+  grants[key] = hash;
+  await writeFile(file, JSON.stringify(grants, null, 2), { mode: 0o600 });
+  return { hash, already: false };
+}
+
 export async function startFaucet(config = readConfig()) {
   const wallet = await loadOrCreateWallet(config.dataDir);
   console.log(`Faucet address: ${wallet.address}`);
@@ -179,6 +199,21 @@ export async function startFaucet(config = readConfig()) {
   });
   await new Promise((resolve) => server.listen(config.port, config.host, resolve));
   console.log(`Faucet listening on ${config.host}:${config.port}`);
+  if (signer && config.grantTo && config.grantAmount) {
+    const run = queue.then(() => sendGrantOnce({
+      dataDir: config.dataDir, to: config.grantTo, amount: config.grantAmount,
+      send: async (to, value) => {
+        const block = await provider.getBlock("latest");
+        try {
+          const tx = await signer.sendTransaction({ to, value, nonce: await nonces.take(), gasLimit: 21_000n, type: 2, ...faucetFees(block?.baseFeePerGas) });
+          return tx.hash;
+        } catch (error) { nonces.reset(); throw error; }
+      },
+    }));
+    queue = run.catch(() => {});
+    run.then((r) => console.log(r.already ? `Grant already sent: ${r.hash}` : `Grant of ${config.grantAmount} sent to ${config.grantTo}: ${r.hash}`))
+      .catch((error) => console.warn("[faucet] grant failed:", error instanceof Error ? error.message : error));
+  }
   return server;
 }
 
