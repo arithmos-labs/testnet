@@ -35,12 +35,12 @@ loadtest/                 Throughput test (Node.js)
 
 ## Genesis
 
-The testnet genesis keeps the mainnet's QBFT settings and reward schedule and changes the Chain ID to 7777001. It allocates the faucet's starting balance and lists the four starting validators, which Arithmos Labs runs. Its QBFT transitions also switch on post-quantum seals: `dual` (seals added and checked, blocks without them still accepted) from block 296,000 and `required` from block 296,700, with the validator's ML-DSA-65 public key under `pqvalidatorkeys`. From block 296,700 an empty block is made every 30 seconds (`emptyblockperiodseconds`); blocks with transactions still come every 2 seconds. Rewards stay per block, so issuance follows activity. These additions are config only: the genesis block hash is unchanged.
+The testnet genesis keeps the mainnet's QBFT settings and reward schedule and changes the Chain ID to 7777001. It allocates the faucet's starting balance and lists the four starting validators, which Arithmos Labs runs. Its QBFT transitions also switch on post-quantum seals: `dual` (seals added and checked, blocks without them still accepted) from block 296,000 and `required` from block 296,700, with the validators' ML-DSA-65 public keys under `pqvalidatorkeys` (the second validator's key from block 296,786). From block 296,700 an empty block is made every 30 seconds (`emptyblockperiodseconds`); blocks with transactions still come every 2 seconds. Rewards stay per block, so issuance follows activity. These additions are config only: the genesis block hash is unchanged.
 
 SHA-256 of `genesis/testnet.json`:
 
 ```
-584898c8abe4fd3cb26760f82024324f466d905d1510f82efd1e7a9aef199042
+72d16fff543e8f99ed6fc387e00f3e448c9d6d75d77d0255936fb3283f585d3f
 ```
 
 Check your copy:
@@ -51,7 +51,7 @@ sha256sum genesis/testnet.json
 
 ## Nodes
 
-Since block 101,900 the testnet runs on one validator, `0xc26fa8ddbd6a7a6103136ba02de587306a3716db`, run by Arithmos Labs. The other three genesis validators were voted out of the validator set with QBFT votes and are no longer online. Validator changes happen on chain, so nodes that sync from block 0 follow them.
+Since block 296,790 the testnet runs on two validators, `0xc26fa8ddbd6a7a6103136ba02de587306a3716db` and `0xfc397cdedd6e8911f0a86c616d3195d00e6da71d`, both run by Arithmos Labs, and every block carries post-quantum seals from both. The second one was voted back in at block 296,789 after its ML-DSA-65 key was added to the genesis at block 296,786. From block 101,900 to 296,789 the testnet ran on the first validator alone; the other two genesis validators stay voted out. With two validators, both must be online for blocks to be made. Validator changes happen on chain, so nodes that sync from block 0 follow them.
 
 To sync the testnet, run the Arithmos Besu image, `ghcr.io/arithmos-labs/besu`, with the genesis above. Blocks from 296,000 carry post-quantum seals in their extra data, and this client checks them.
 
