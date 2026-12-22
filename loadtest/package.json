@@ -1,0 +1,8 @@
+{
+  "name": "arithmos-testnet-loadtest",
+  "private": true,
+  "type": "module",
+  "description": "Measures sustained transfer throughput on Arithmos Testnet.",
+  "scripts": { "test": "node --test" },
+  "dependencies": { "ethers": "6.16.0" }
+}

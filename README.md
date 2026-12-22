@@ -1,8 +1,8 @@
 # Arithmos Testnet
 
-A public test network for Arithmos. It runs the same Hyperledger Besu QBFT setup as mainnet: 2-second blocks, the same consensus settings and the same block reward schedule. It uses its own Chain ID and a test coin with no value.
+A public test network for Arithmos. It runs the same QBFT setup as mainnet, with the same block reward schedule, on its own Chain ID and with a test coin that has no value. Since 22 December 2026 it runs [Arithmos Besu](https://github.com/arithmos-labs/besu), our fork of Hyperledger Besu with post-quantum QBFT consensus.
 
-Arithmos is building toward PQAI-safe consensus and execution layers. User Ledger actions are already signed with ML-DSA-87. For the chain itself, Consensys, which maintains Besu, has [committed to making QBFT post-quantum ready](https://consensys.com/blog/our-post-quantum-commitment-to-enterprise-besu), with post-quantum accounts for QBFT planned for 2027; post-quantum validator signing follows that work.
+**Testnet consensus is post-quantum.** Since block 296,700 every block needs a valid ML-DSA-65 (NIST FIPS 204) signature from its proposer and from a quorum of validators, and every QBFT consensus message carries one too. ECDSA signatures stay alongside, so forging a block means breaking both. Mainnet moves the same way next; until then mainnet consensus is QBFT with ECDSA. User Ledger actions are signed with ML-DSA-87 on both networks. How the seals work: [PQ-SEALS.md](https://github.com/arithmos-labs/besu/blob/pq-seals-v1/docs/arithmos/PQ-SEALS.md).
 
 Use it to try wallets, contracts and apps before you go to [mainnet](https://github.com/arithmos-labs/arithmos-node).
 
@@ -30,16 +30,17 @@ Use the values in the table above, or the ones in [`genesis/chain-info.json`](ge
 genesis/testnet.json      Testnet genesis
 genesis/chain-info.json   Chain metadata for wallets and chain lists
 faucet/                   Faucet page and sender (Node.js)
+loadtest/                 Throughput test (Node.js)
 ```
 
 ## Genesis
 
-The testnet genesis keeps the mainnet's QBFT settings and reward schedule and changes the Chain ID to 7777001. It allocates the faucet's starting balance and lists the four starting validators, which Arithmos Labs runs.
+The testnet genesis keeps the mainnet's QBFT settings and reward schedule and changes the Chain ID to 7777001. It allocates the faucet's starting balance and lists the four starting validators, which Arithmos Labs runs. Its QBFT transitions also switch on post-quantum seals: `dual` (seals added and checked, blocks without them still accepted) from block 296,000 and `required` from block 296,700, with the validator's ML-DSA-65 public key under `pqvalidatorkeys`. From block 296,700 an empty block is made every 30 seconds (`emptyblockperiodseconds`); blocks with transactions still come every 2 seconds. Rewards stay per block, so issuance follows activity. These additions are config only: the genesis block hash is unchanged.
 
 SHA-256 of `genesis/testnet.json`:
 
 ```
-4561d4333a896d477a6c1ab7c08b0175ea204b13a9ac582d3c24b7ba17cae288
+584898c8abe4fd3cb26760f82024324f466d905d1510f82efd1e7a9aef199042
 ```
 
 Check your copy:
@@ -50,9 +51,15 @@ sha256sum genesis/testnet.json
 
 ## Nodes
 
-Since block 101,900 the testnet runs on one validator, `0xc26fa8ddbd6a7a6103136ba02de587306a3716db`, run by Arithmos Labs. The other three genesis validators were voted out of the validator set with QBFT votes and are no longer online. The genesis is unchanged, so its checksum above still holds, and nodes that sync from block 0 follow the change on chain.
+Since block 101,900 the testnet runs on one validator, `0xc26fa8ddbd6a7a6103136ba02de587306a3716db`, run by Arithmos Labs. The other three genesis validators were voted out of the validator set with QBFT votes and are no longer online. Validator changes happen on chain, so nodes that sync from block 0 follow them.
+
+To sync the testnet, run the Arithmos Besu image, `ghcr.io/arithmos-labs/besu`, with the genesis above. Blocks from 296,000 carry post-quantum seals in their extra data, and this client checks them.
 
 Testnet does not take outside validators and pays no real rewards. Joining the testnet with your own node is not open yet. To run a node or a validator, see [arithmos-node](https://github.com/arithmos-labs/arithmos-node) for mainnet.
+
+## Load test
+
+[`loadtest/`](loadtest) measures sustained transfer throughput on the testnet with post-quantum seals on. It reads every result back from blocks on the chain, so the numbers can be checked on the explorer.
 
 ## Faucet
 
