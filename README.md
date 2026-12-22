@@ -133,7 +133,7 @@ cd bridge
 npm ci
 npm test               # contracts and the service against three local chains
 npm run build          # recompile artifacts/contracts.json and web/ml-dsa-65.js after a change
-node scripts/try.mjs   # check the live bridge from a terminal: throwaway Ledger, Arithmos → BNB → Hegotá → Arithmos
+node scripts/try.mjs   # check the live bridge from a terminal: the page files, every route both ways (3 bridges each), a send on each chain
 ```
 
 Deployment, in order:
