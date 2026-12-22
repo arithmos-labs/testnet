@@ -2,10 +2,10 @@
 pragma solidity ^0.8.24;
 
 /// @title Bridged test token
-/// @notice The ERC-20 form of a test coin on the chain that is not its home: tARITHM on Hegota devnet-0, and
-///         tETH and tUSD on Arithmos Testnet. Only the bridge that deployed it mints, burns and moves it for
-///         Ledgers; anyone holding it in a wallet transfers it like any ERC-20. Sending it to a Ledger address
-///         credits that Ledger. Every token is backed 1:1 by the coin locked on its home chain. It has no value.
+/// @notice The ERC-20 form of an Arithmos Testnet Ledger coin on a spoke chain (Hegota devnet, BNB Smart Chain
+///         testnet). Only the spoke contract that deployed it mints, burns and moves it for Ledgers; anyone holding
+///         it in a wallet transfers it like any ERC-20. Sending it to a Ledger address credits that Ledger. Every
+///         token is backed 1:1 by the coin the hub on Arithmos Testnet holds locked for this chain. It has no value.
 contract BridgedToken {
     string public name;
     string public symbol;

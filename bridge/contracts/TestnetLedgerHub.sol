@@ -1,37 +1,43 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {BridgedToken} from "./BridgedToken.sol";
+import {ReserveToken} from "./ReserveToken.sol";
 
-interface ITestUSD {
-    function mint(address to, uint256 amount) external;
+interface IERC20Min {
     function transfer(address to, uint256 value) external returns (bool);
     function transferFrom(address from, address to, uint256 value) external returns (bool);
     function balanceOf(address account) external view returns (uint256);
 }
 
-/// @title Arithmos Testnet Ledger Bridge
-/// @notice Walletless bridge between Arithmos Testnet (7777001) and Hegota devnet-0 (705632405).
-///         An account (a Ledger address) is the last 20 bytes of the keccak256 hash of an ML-DSA-87 public key,
-///         derived like an Ethereum address: users never need an EVM wallet.
-///         A coin on its home chain (tETH and tUSD on Hegota, tARITHM on Arithmos) is held by this contract and
-///         credited to Ledgers here. A coin away from its home chain is an ERC-20 this contract deploys and alone
-///         mints (BridgedToken), so a Ledger's balance shows on the explorer under the coin's own name.
+/// @title Arithmos Testnet Ledger hub
+/// @notice The home of every test coin of the Arithmos Testnet Ledger, on Arithmos Testnet (7777001): tARITHM (the
+///         chain's own coin) and the reserve tokens tArithmETH, tArithmBNB and tArithmUSDC. Each coin has one reserve
+///         here, claims are paid from it, and a Ledger has one balance per coin. Other test chains are spokes: there a
+///         coin is an ERC-20 the spoke mints and burns, backed 1:1 by what this hub holds locked for that spoke.
 ///
-///         Users sign every action with their ML-DSA-87 key in the browser. No EVM chain verifies ML-DSA-87
-///         natively yet, so the bridge attestors verify it off-chain; the relayer then submits the action as an
-///         operation that 2 of the 3 attestors signed (EIP-712). The contract enforces the quorum, one-time
-///         operation IDs, account nonces, balances, the daily claim limit and the backing of every asset:
-///         an asset returns to its home chain only up to the amount locked there for the peer chain.
+///         A Ledger (an account) is the last 20 bytes of the keccak256 hash of an ML-DSA-87 public key. Users sign
+///         every action with that key in the browser; no EVM chain verifies ML-DSA-87 natively yet, so the bridge
+///         attestors verify it off-chain and the relayer submits the action as an operation that 2 of the 3
+///         attestors signed (EIP-712). The contract enforces the quorum, one-time operation IDs, account nonces,
+///         balances, the daily claim limit and the backing per spoke: coins return from a spoke only up to the
+///         amount locked for that spoke.
+///
+///         Coins moving between two spokes pass through the hub (FORWARD): the amount locked for the source spoke
+///         moves to the destination spoke, without touching any Ledger balance here. Spokes join with an ADD_PEER
+///         operation signed by 2 of the 3 attestors, so a new test chain needs no new hub.
 ///
 ///         There is no owner, pause or upgrade. Testnet only: these assets have no value.
-contract TestnetLedgerBridge {
+contract TestnetLedgerHub {
     uint8 internal constant CLAIM = 1;
     uint8 internal constant OUT = 2;
     uint8 internal constant IN = 3;
     uint8 internal constant WITHDRAW = 4;
     uint8 internal constant TRANSFER = 5;
+    uint8 internal constant ADD_PEER = 6;
+    uint8 internal constant FORWARD = 7;
 
+    /// @dev Field use per kind: FORWARD moves `amount` of `asset` locked for spoke `peerChainId` (the source) to the
+    ///      spoke in `nonce` (the destination); ADD_PEER lists the chain in `peerChainId`.
     struct Op {
         bytes32 id;
         uint8 kind;
@@ -46,10 +52,8 @@ contract TestnetLedgerBridge {
 
     struct Asset {
         bool listed;
-        bool home;        // canonical on this chain: backed by real coins or tokens held here
-        address token;    // home ERC-20, address(0) for the native home coin, or the BridgedToken of a peer asset
-        bool mintable;    // home ERC-20 this bridge mints for claims (tUSD)
-        uint256 claimAmount; // per account per CLAIM_WINDOW; 0 = not claimable here
+        address token;       // address(0) for the native coin, otherwise the ReserveToken this hub deployed
+        uint256 claimAmount; // per account per CLAIM_WINDOW
     }
 
     bytes32 public constant OP_TYPEHASH = keccak256(
@@ -61,7 +65,6 @@ contract TestnetLedgerBridge {
     uint256 public constant THRESHOLD = 2;
     uint256 public constant CLAIM_WINDOW = 1 days;
 
-    uint256 public immutable peerChainId;
     bytes32 public immutable DOMAIN_SEPARATOR;
     address public immutable attestor0;
     address public immutable attestor1;
@@ -69,23 +72,26 @@ contract TestnetLedgerBridge {
 
     mapping(bytes32 => Asset) public assets;
     bytes32[] private assetIds;
-    mapping(address => mapping(bytes32 => uint256)) private ledger; // home assets: account => asset => amount
+    mapping(uint256 => bool) public isPeer;
+    uint256[] private peerIds;
+    mapping(address => mapping(bytes32 => uint256)) private ledger;
     mapping(address => uint256) public accountNonce;
-    mapping(bytes32 => uint256) public pool;          // home asset available for claims
-    mapping(bytes32 => uint256) public lockedForPeer; // home asset held for balances on the peer chain
+    mapping(bytes32 => uint256) public pool;                          // reserve available for claims
+    mapping(uint256 => mapping(bytes32 => uint256)) public lockedFor; // held here for balances on a spoke
     mapping(address => mapping(bytes32 => uint256)) public lastClaim;
     mapping(bytes32 => bool) public executed;
 
+    event PeerAdded(bytes32 indexed opId, uint256 indexed chainId);
     event Deposited(address indexed account, bytes32 indexed asset, uint256 amount, address from);
     event PoolFunded(bytes32 indexed asset, uint256 amount, address from);
     event Claimed(bytes32 indexed opId, address indexed account, bytes32 indexed asset, uint256 amount);
     event SentOut(bytes32 indexed opId, address indexed account, bytes32 indexed asset, uint256 amount, uint256 peerChainId, address peerAccount);
     event ReceivedIn(bytes32 indexed opId, address indexed account, bytes32 indexed asset, uint256 amount);
+    event Forwarded(bytes32 indexed opId, bytes32 indexed asset, uint256 amount, uint256 fromChainId, uint256 toChainId);
     event Transferred(bytes32 indexed opId, address indexed account, bytes32 indexed asset, uint256 amount, address to);
     event Withdrawn(bytes32 indexed opId, address indexed account, bytes32 indexed asset, uint256 amount, address recipient);
 
     error UnknownAsset();
-    error NotHomeAsset();
     error BadAmount();
     error BadAccount();
     error BadKind();
@@ -99,29 +105,29 @@ contract TestnetLedgerBridge {
     error ClaimTooSoon();
     error TransferFailed();
 
+    /// @param peers      chain IDs of the first spokes
+    /// @param native     true for the chain's own coin (its reserve comes in through fundPool), false for a reserve token
+    /// @param reserves   supply of each reserve token, created once and held here as its reserve (0 for the native coin)
     constructor(
-        uint256 peer,
+        uint256[] memory peers,
         address[3] memory attestors,
         bytes32[] memory ids,
-        bool[] memory home,
-        address[] memory tokens,
-        bool[] memory mintable,
+        bool[] memory native,
         uint256[] memory claimAmounts,
+        uint256[] memory reserves,
         string[] memory names,
         string[] memory symbols
     ) {
-        require(peer != block.chainid && peer != 0, "peer");
         require(
             attestors[0] != address(0) && attestors[1] != address(0) && attestors[2] != address(0)
                 && attestors[0] != attestors[1] && attestors[0] != attestors[2] && attestors[1] != attestors[2],
             "attestors"
         );
         require(
-            ids.length == home.length && ids.length == tokens.length && ids.length == mintable.length && ids.length == claimAmounts.length
+            ids.length == native.length && ids.length == claimAmounts.length && ids.length == reserves.length
                 && ids.length == names.length && ids.length == symbols.length,
             "lengths"
         );
-        peerChainId = peer;
         attestor0 = attestors[0];
         attestor1 = attestors[1];
         attestor2 = attestors[2];
@@ -134,14 +140,14 @@ contract TestnetLedgerBridge {
                 address(this)
             )
         );
+        for (uint256 i = 0; i < peers.length; i++) _addPeer(peers[i]);
         for (uint256 i = 0; i < ids.length; i++) {
             require(!assets[ids[i]].listed, "duplicate");
-            require(home[i] || (tokens[i] == address(0) && !mintable[i] && claimAmounts[i] == 0), "peer asset");
-            require(!mintable[i] || tokens[i] != address(0), "mintable token");
-            // Away from home, the coin is a BridgedToken this bridge deploys and alone mints.
-            address token = home[i] ? tokens[i] : address(new BridgedToken(names[i], symbols[i]));
-            assets[ids[i]] = Asset(true, home[i], token, mintable[i], claimAmounts[i]);
+            require(native[i] ? reserves[i] == 0 : reserves[i] > 0, "reserve");
+            address token = native[i] ? address(0) : address(new ReserveToken(names[i], symbols[i], reserves[i]));
+            assets[ids[i]] = Asset(true, token, claimAmounts[i]);
             assetIds.push(ids[i]);
+            if (!native[i]) pool[ids[i]] = reserves[i];
         }
     }
 
@@ -149,10 +155,11 @@ contract TestnetLedgerBridge {
         return assetIds;
     }
 
-    /// @notice A Ledger's balance: held here for a home asset, the BridgedToken balance for a peer asset.
-    function balanceOf(address account, bytes32 asset) public view returns (uint256) {
-        Asset memory a = assets[asset];
-        if (a.listed && !a.home) return BridgedToken(a.token).balanceOf(account);
+    function peers() external view returns (uint256[] memory) {
+        return peerIds;
+    }
+
+    function balanceOf(address account, bytes32 asset) external view returns (uint256) {
         return ledger[account][asset];
     }
 
@@ -183,41 +190,32 @@ contract TestnetLedgerBridge {
 
     /* ---------- open to anyone: funding ---------- */
 
-    /// @notice Credits `amount` to `account` from the caller's wallet: a home asset is paid in (native coin or
-    ///         approved ERC-20); a peer asset's BridgedToken is moved from the caller to the Ledger. Sending
-    ///         BridgedTokens straight to a Ledger address with transfer() credits it too.
+    /// @notice Credits `amount` of a coin to a Ledger from the caller's wallet (native coin or approved reserve token).
     function deposit(address account, bytes32 asset, uint256 amount) external payable {
         if (account == address(0)) revert BadAccount();
-        Asset memory a = assets[asset];
-        if (a.listed && !a.home) {
-            if (msg.value != 0 || amount == 0) revert BadAmount();
-            BridgedToken(a.token).move(msg.sender, account, amount);
-        } else {
-            _pullHome(asset, amount);
-            ledger[account][asset] += amount;
-        }
+        _pull(asset, amount);
+        ledger[account][asset] += amount;
         emit Deposited(account, asset, amount, msg.sender);
     }
 
-    /// @notice Adds a home asset to the claim pool.
+    /// @notice Adds to a coin's claim reserve.
     function fundPool(bytes32 asset, uint256 amount) external payable {
-        _pullHome(asset, amount);
+        _pull(asset, amount);
         pool[asset] += amount;
         emit PoolFunded(asset, amount, msg.sender);
     }
 
-    function _pullHome(bytes32 asset, uint256 amount) private {
+    function _pull(bytes32 asset, uint256 amount) private {
         Asset memory a = assets[asset];
         if (!a.listed) revert UnknownAsset();
-        if (!a.home) revert NotHomeAsset();
         if (amount == 0) revert BadAmount();
         if (a.token == address(0)) {
             if (msg.value != amount) revert BadAmount();
         } else {
             if (msg.value != 0) revert BadAmount();
-            uint256 before = ITestUSD(a.token).balanceOf(address(this));
-            if (!ITestUSD(a.token).transferFrom(msg.sender, address(this), amount)) revert TransferFailed();
-            if (ITestUSD(a.token).balanceOf(address(this)) - before != amount) revert TransferFailed();
+            uint256 before = IERC20Min(a.token).balanceOf(address(this));
+            if (!IERC20Min(a.token).transferFrom(msg.sender, address(this), amount)) revert TransferFailed();
+            if (IERC20Min(a.token).balanceOf(address(this)) - before != amount) revert TransferFailed();
         }
     }
 
@@ -226,73 +224,77 @@ contract TestnetLedgerBridge {
     function execute(Op calldata op, bytes[] calldata signatures) external {
         if (executed[op.id]) revert AlreadyExecuted();
         if (_quorum(opDigest(op), signatures) < THRESHOLD) revert NotEnoughSignatures();
+        executed[op.id] = true;
+
+        if (op.kind == ADD_PEER) {
+            _addPeer(op.peerChainId);
+            emit PeerAdded(op.id, op.peerChainId);
+            return;
+        }
         Asset memory a = assets[op.asset];
         if (!a.listed) revert UnknownAsset();
-        if (op.account == address(0)) revert BadAccount();
         if (op.amount == 0) revert BadAmount();
-        executed[op.id] = true;
+
+        if (op.kind == FORWARD) {
+            uint256 dest = op.nonce;
+            if (!isPeer[op.peerChainId] || !isPeer[dest] || dest == op.peerChainId) revert WrongPeer();
+            if (lockedFor[op.peerChainId][op.asset] < op.amount) revert NotBacked();
+            lockedFor[op.peerChainId][op.asset] -= op.amount;
+            lockedFor[dest][op.asset] += op.amount;
+            emit Forwarded(op.id, op.asset, op.amount, op.peerChainId, dest);
+            return;
+        }
+        if (op.account == address(0)) revert BadAccount();
 
         if (op.kind == CLAIM) {
             _useNonce(op);
-            if (!a.home || a.claimAmount == 0 || op.amount != a.claimAmount) revert BadAmount();
+            if (a.claimAmount == 0 || op.amount != a.claimAmount) revert BadAmount();
             uint256 last = lastClaim[op.account][op.asset];
             if (last != 0 && block.timestamp < last + CLAIM_WINDOW) revert ClaimTooSoon();
             lastClaim[op.account][op.asset] = block.timestamp;
-            if (a.mintable) {
-                ITestUSD(a.token).mint(address(this), op.amount);
-            } else {
-                if (pool[op.asset] < op.amount) revert PoolEmpty();
-                pool[op.asset] -= op.amount;
-            }
+            if (pool[op.asset] < op.amount) revert PoolEmpty();
+            pool[op.asset] -= op.amount;
             ledger[op.account][op.asset] += op.amount;
             emit Claimed(op.id, op.account, op.asset, op.amount);
         } else if (op.kind == OUT) {
             _useNonce(op);
-            if (op.peerChainId != peerChainId) revert WrongPeer();
+            if (!isPeer[op.peerChainId]) revert WrongPeer();
             if (op.peerAccount == address(0)) revert BadAccount();
-            _debit(op.account, op.asset, a, op.amount);
-            if (a.home) lockedForPeer[op.asset] += op.amount;
+            _debit(op.account, op.asset, op.amount);
+            lockedFor[op.peerChainId][op.asset] += op.amount;
             emit SentOut(op.id, op.account, op.asset, op.amount, op.peerChainId, op.peerAccount);
         } else if (op.kind == IN) {
-            if (op.peerChainId != peerChainId) revert WrongPeer();
-            if (a.home) {
-                if (lockedForPeer[op.asset] < op.amount) revert NotBacked();
-                lockedForPeer[op.asset] -= op.amount;
-            }
-            if (a.home) ledger[op.account][op.asset] += op.amount;
-            else BridgedToken(a.token).mint(op.account, op.amount);
+            if (!isPeer[op.peerChainId]) revert WrongPeer();
+            if (lockedFor[op.peerChainId][op.asset] < op.amount) revert NotBacked();
+            lockedFor[op.peerChainId][op.asset] -= op.amount;
+            ledger[op.account][op.asset] += op.amount;
             emit ReceivedIn(op.id, op.account, op.asset, op.amount);
         } else if (op.kind == WITHDRAW) {
             _useNonce(op);
             if (op.recipient == address(0)) revert BadAccount();
-            if (!a.home) {
-                // A peer asset leaves as its BridgedToken, into the wallet.
-                if (BridgedToken(a.token).balanceOf(op.account) < op.amount) revert InsufficientBalance();
-                BridgedToken(a.token).move(op.account, op.recipient, op.amount);
-            } else {
-                _debit(op.account, op.asset, a, op.amount);
-                if (a.token == address(0)) {
-                    (bool ok,) = op.recipient.call{value: op.amount}("");
-                    if (!ok) revert TransferFailed();
-                } else if (!ITestUSD(a.token).transfer(op.recipient, op.amount)) {
-                    revert TransferFailed();
-                }
+            _debit(op.account, op.asset, op.amount);
+            if (a.token == address(0)) {
+                (bool ok,) = op.recipient.call{value: op.amount}("");
+                if (!ok) revert TransferFailed();
+            } else if (!IERC20Min(a.token).transfer(op.recipient, op.amount)) {
+                revert TransferFailed();
             }
             emit Withdrawn(op.id, op.account, op.asset, op.amount, op.recipient);
         } else if (op.kind == TRANSFER) {
             _useNonce(op);
             if (op.peerChainId != 0 || op.peerAccount == address(0) || op.peerAccount == op.account) revert BadAccount();
-            if (a.home) {
-                _debit(op.account, op.asset, a, op.amount);
-                ledger[op.peerAccount][op.asset] += op.amount;
-            } else {
-                if (BridgedToken(a.token).balanceOf(op.account) < op.amount) revert InsufficientBalance();
-                BridgedToken(a.token).move(op.account, op.peerAccount, op.amount);
-            }
+            _debit(op.account, op.asset, op.amount);
+            ledger[op.peerAccount][op.asset] += op.amount;
             emit Transferred(op.id, op.account, op.asset, op.amount, op.peerAccount);
         } else {
             revert BadKind();
         }
+    }
+
+    function _addPeer(uint256 chainId) private {
+        if (chainId == 0 || chainId == block.chainid || isPeer[chainId]) revert WrongPeer();
+        isPeer[chainId] = true;
+        peerIds.push(chainId);
     }
 
     function _useNonce(Op calldata op) private {
@@ -300,12 +302,7 @@ contract TestnetLedgerBridge {
         accountNonce[op.account] = op.nonce + 1;
     }
 
-    function _debit(address account, bytes32 asset, Asset memory a, uint256 amount) private {
-        if (!a.home) {
-            if (BridgedToken(a.token).balanceOf(account) < amount) revert InsufficientBalance();
-            BridgedToken(a.token).burn(account, amount);
-            return;
-        }
+    function _debit(address account, bytes32 asset, uint256 amount) private {
         uint256 balance = ledger[account][asset];
         if (balance < amount) revert InsufficientBalance();
         ledger[account][asset] = balance - amount;

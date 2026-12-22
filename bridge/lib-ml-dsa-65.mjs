@@ -4,7 +4,7 @@
 //
 // The precompile accepts exactly: public key (1952 bytes) | 32-byte message | signature (3309 bytes), signed
 // with the FIPS 204 empty context. Domain separation comes from the action hash itself, which commits to the
-// chain ID and the bridge contract (see PqLedgerBridge.actionHash).
+// chain ID and the bridge contract (see PqLedgerSpoke.actionHash).
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { keccak_256, shake256 } from "@noble/hashes/sha3.js";
 import { unlockCredential } from "./lib-ml-dsa-credential.mjs";

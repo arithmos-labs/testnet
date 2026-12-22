@@ -3,55 +3,39 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { AbiCoder, Contract, ContractFactory, ZeroAddress, ZeroHash, getAddress, keccak256, parseEther, toUtf8Bytes } from "ethers";
-import { ASSETS, ARITHMOS, HEGOTA, OP_TYPES, PQ_ASSETS, PQ_LANE, eip712Domain } from "./config.mjs";
+import { ASSETS, HUB, OP_TYPES, RESERVE, eip712Domain } from "./config.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const ARTIFACTS = JSON.parse(readFileSync(path.join(here, "artifacts", "contracts.json"), "utf8")).contracts;
-export const BRIDGE_ABI = ARTIFACTS.TestnetLedgerBridge.abi;
-export const PQ_BRIDGE_ABI = ARTIFACTS.PqLedgerBridge.abi;
-export const TUSD_ABI = ARTIFACTS.TestUSD.abi;
+export const HUB_ABI = ARTIFACTS.TestnetLedgerHub.abi;
+export const SPOKE_ABI = ARTIFACTS.TestnetLedgerSpoke.abi;
+export const PQ_SPOKE_ABI = ARTIFACTS.PqLedgerSpoke.abi;
+export const TOKEN_ABI = ARTIFACTS.ReserveToken.abi;
+/** The ABI of the Ledger contract on a chain: the hub, an ML-DSA-87 spoke, or the ML-DSA-65 spoke. */
+export const abiFor = (chain) => (chain.hub ? HUB_ABI : chain.pq ? PQ_SPOKE_ABI : SPOKE_ABI);
 const coder = AbiCoder.defaultAbiCoder();
 
 export const sortAttestors = (list) => [...list].map(getAddress).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
-export const peerChainOf = (chainId) => (Number(chainId) === ARITHMOS.chainId ? HEGOTA.chainId : ARITHMOS.chainId);
 
-/** Constructor arguments of the bridge on `chainId`. `tusd` is the tUSD address on Hegotá. */
-export function bridgeArgs(chainId, attestors, tusd) {
-  const ids = [], home = [], tokens = [], mintable = [], claims = [], names = [], symbols = [];
-  for (const asset of ASSETS) {
-    const isHome = asset.home === Number(chainId);
-    ids.push(asset.id);
-    home.push(isHome);
-    tokens.push(isHome && asset.homeToken === "tUSD" ? getAddress(tusd) : ZeroAddress);
-    mintable.push(isHome && asset.homeToken === "tUSD");
-    claims.push(isHome ? parseEther(asset.claim) : 0n);
-    names.push(asset.name);
-    symbols.push(asset.symbol);
-  }
-  return [peerChainOf(chainId), sortAttestors(attestors), ids, home, tokens, mintable, claims, names, symbols];
-}
-
-/** Constructor arguments of the post-quantum lane's bridge on Arithmos: a TestnetLedgerBridge whose peer is BSC testnet. */
-export function pqArithmosBridgeArgs(attestors) {
-  const assets = PQ_ASSETS;
+/** Constructor arguments of the hub on Arithmos Testnet. `peers` are the first spokes' chain IDs. */
+export function hubArgs(attestors, peers, reserve = RESERVE) {
   return [
-    PQ_LANE.remote.chainId,
+    peers.map(Number),
     sortAttestors(attestors),
-    assets.map((a) => a.id),
-    assets.map(() => true),
-    assets.map(() => ZeroAddress),
-    assets.map(() => false),
-    assets.map((a) => parseEther(a.claim)),
-    assets.map((a) => a.name),
-    assets.map((a) => a.symbol),
+    ASSETS.map((a) => a.id),
+    ASSETS.map((a) => a.native),
+    ASSETS.map((a) => parseEther(a.claim)),
+    ASSETS.map((a) => (a.native ? 0n : parseEther(String(reserve)))),
+    ASSETS.map((a) => a.name),
+    ASSETS.map((a) => a.symbol),
   ];
 }
 
-/** Constructor arguments of PqLedgerBridge on BSC testnet. `verifier` defaults to the BEP-736 ML-DSA-65 precompile. */
-export function pqRemoteBridgeArgs(attestors, verifier = PQ_LANE.remote.mlDsa65Verifier) {
-  const asset = ASSETS.find((a) => a.symbol === PQ_LANE.symbols[0]);
-  return [verifier, PQ_LANE.home.chainId, sortAttestors(attestors), asset.id, asset.name, asset.symbol];
-}
+/** Constructor arguments of an ML-DSA-87 spoke (TestnetLedgerSpoke). */
+export const spokeArgs = (attestors) => [HUB.chainId, sortAttestors(attestors), ASSETS.map((a) => a.id), ASSETS.map((a) => a.name), ASSETS.map((a) => a.symbol)];
+
+/** Constructor arguments of the ML-DSA-65 spoke on BNB Smart Chain testnet. `verifier` defaults to the BEP-736 precompile. */
+export const pqSpokeArgs = (attestors, verifier = "0x0000000000000000000000000000000000000071") => [verifier, HUB.chainId, sortAttestors(attestors), ASSETS.map((a) => a.id), ASSETS.map((a) => a.name), ASSETS.map((a) => a.symbol)];
 
 /** Sends a deployment and returns the contract at the receipt's address. */
 
@@ -82,7 +66,7 @@ export async function waitReceipt(provider, hash, timeoutMs = 300_000) {
   }
 }
 
-const DEPLOY_GAS = { TestUSD: 2_000_000n, TestnetLedgerBridge: 9_000_000n, PqLedgerBridge: 5_000_000n };
+const DEPLOY_GAS = { TestnetLedgerHub: 12_000_000n, TestnetLedgerSpoke: 9_000_000n, PqLedgerSpoke: 9_000_000n };
 
 /**
  * Gas for a transaction from the node's own estimate, with headroom. Some devnet nodes answer eth_estimateGas
@@ -113,7 +97,7 @@ export async function deployContract(name, signer, args = [], overrides = {}) {
   return contract;
 }
 
-export const bridgeAt = (address, runner) => new Contract(address, BRIDGE_ABI, runner);
+export const hubAt = (address, runner) => new Contract(address, HUB_ABI, runner);
 
 /* ---------- ML-DSA-87 accounts and actions (same encoding as the contract's actionHash) ---------- */
 
@@ -131,9 +115,21 @@ export function actionHash({ chainId, bridge, account, nonce, kind, asset, amoun
   ));
 }
 
-/** Operation IDs: one per user action (account, nonce, chain), and one per delivery of an OUT. */
+/** Operation IDs: one per user action (account, nonce, chain), one per delivery of an OUT, one per forward through the hub. */
 export const userOpId = (chainId, account, nonce) => keccak256(coder.encode(["string", "uint256", "address", "uint256"], ["user", chainId, account, nonce]));
 export const inOpId = (sourceChainId, outOpId) => keccak256(coder.encode(["string", "uint256", "bytes32"], ["in", sourceChainId, outOpId]));
+export const forwardOpId = (sourceChainId, outOpId) => keccak256(coder.encode(["string", "uint256", "bytes32"], ["forward", sourceChainId, outOpId]));
+export const addPeerOpId = (chainId) => keccak256(coder.encode(["string", "uint256"], ["add-peer", chainId]));
+export const linkOpId = (chainId, account, keyHash) => keccak256(coder.encode(["string", "uint256", "address", "bytes32"], ["link", chainId, account, keyHash]));
+
+/* ---------- linking a Ledger's ML-DSA-65 key on BNB Smart Chain (signed once with ML-DSA-87) ---------- */
+
+export const LINK_TYPEHASH = keccak256(toUtf8Bytes("ArithmosTestnetLedgerLink(uint256 chainId,address bridge,address account,bytes32 key)"));
+
+/** The hash a Ledger signs with ML-DSA-87 to link its ML-DSA-65 key (by keccak256 of the public key) on a chain. */
+export function linkHash({ chainId, bridge, account, publicKey65 }) {
+  return keccak256(coder.encode(["bytes32", "uint256", "address", "address", "bytes32"], [LINK_TYPEHASH, chainId, bridge, account, keccak256(publicKey65)]));
+}
 
 export function signOp(wallet, chainId, bridge, op) {
   return wallet.signTypedData(eip712Domain(chainId, bridge), OP_TYPES, op);

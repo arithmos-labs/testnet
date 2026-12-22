@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Arithmos Testnet Bridge</title>
-  <meta name="description" content="A testnet Arithmos Ledger: claim tETH, tUSD and tARITHM, send them to other Ledgers, and move them between Arithmos Testnet and Hegotá devnet-0 with a post-quantum ML-DSA-87 key. No wallet needed. Testnet only: these assets have no value." />
+  <meta name="description" content="A testnet Arithmos Ledger: claim tARITHM, tArithmETH, tArithmBNB and tArithmUSDC on Arithmos Testnet, send them to other Ledgers, and move them between Arithmos Testnet, Hegotá devnet-0 and BNB Smart Chain Testnet with post-quantum keys. No wallet needed. Testnet only: these assets have no value." />
   <link rel="icon" href="/favicon.png" type="image/png" />
   <link rel="preload" href="/inter.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/styles.css" />
@@ -17,13 +17,7 @@
       <span>Arithmos <em>Testnet Bridge</em></span>
     </a>
     <nav class="bar-links">
-      <div class="net-switch" role="navigation" aria-label="Network">
-        <a href="/" aria-current="page"><img class="net-logo" src="/eth-logo.png" width="16" height="16" alt="" />Hegotá</a>
-        <a href="/bsc"><img class="net-logo" src="/bnb-logo.png" width="16" height="16" alt="" />BNB Chapel</a>
-      </div>
       <a class="keep" href="/bridges">Recent bridges</a>
-      <a href="https://testnet-explorer.arithmos.fun" target="_blank" rel="noreferrer">Arithmos explorer</a>
-      <a href="https://dora.hegota-devnet-0.ethpandaops.io" target="_blank" rel="noreferrer">Hegotá explorer</a>
       <button id="account-chip" class="btn btn-small mono" type="button" hidden></button>
     </nav>
   </header>
@@ -32,8 +26,8 @@
     <section class="head">
       <h1>Bridge</h1>
       <div class="head-copy">
-      <p class="lede">Claim, send and bridge test coins between Arithmos Testnet and Ethereum's Hegotá devnet-0 with a post-quantum ML-DSA-87 key. No wallet, no gas.</p>
-      <p class="note">Testnet only. tETH, tUSD and tARITHM have no value.</p>
+      <p class="lede">Claim test coins on Arithmos Testnet and move them between Arithmos, Ethereum's Hegotá devnet-0 and BNB Smart Chain Testnet with post-quantum keys. No wallet, no gas.</p>
+      <p class="note">Testnet only. tARITHM, tArithmETH, tArithmBNB and tArithmUSDC have no value.</p>
       </div>
     </section>
 
@@ -47,7 +41,7 @@
     <!-- Key -->
     <section class="panel step" data-step="1" aria-labelledby="s1">
       <h2 id="s1">Your ML-DSA-87 key</h2>
-      <p class="hint">Your key opens your Arithmos Ledger on both chains. It is made in this browser, locked with your password, and never leaves this device unencrypted.</p>
+      <p class="hint">Your key opens your Arithmos Ledger on every chain. It is made in this browser, locked with your password, and never leaves this device unencrypted. On BNB Smart Chain your Ledger also signs with an ML-DSA-65 key derived from it, so one backup covers everything.</p>
       <div id="key-none" class="key-view">
         <div class="key-choice">
           <h3>Create a key</h3>
@@ -64,7 +58,7 @@
       </div>
       <div id="key-ready" class="key-view" hidden>
         <div class="key-row">
-          <div><strong>Ledger address</strong><span id="account-id" class="mono faint"></span></div>
+          <div><strong>Ledger address</strong><span class="faint small">The same on Arithmos, Hegotá and BNB Smart Chain</span><span id="account-id" class="mono faint"></span></div>
           <button id="copy-account" class="chip" type="button">Copy</button>
         </div>
         <div class="key-row">
@@ -81,7 +75,7 @@
     <!-- Coins -->
     <section class="panel step" data-step="2" aria-labelledby="s2" hidden>
       <h2 id="s2">Get test coins</h2>
-      <p class="hint">Claim each coin once every 24 hours. It lands in your Ledger on its home chain.</p>
+      <p class="hint">Claim each coin once every 24 hours. It lands in your Ledger on Arithmos Testnet, where every coin's reserve is held, and you can move it to any chain from there.</p>
       <div class="coins" id="coins"></div>
       <div id="turnstile" class="turnstile"></div>
       <p id="s2-message" class="message" role="status" aria-live="polite"></p>
@@ -91,23 +85,19 @@
     <!-- Ledger -->
     <section class="panel step" data-step="3" aria-labelledby="s3l" hidden>
       <h2 id="s3l">Your Ledger</h2>
-      <p class="hint">One address on both chains. Share it to receive coins from another Ledger.</p>
+      <p class="hint">Share your address to receive coins from another Ledger. It is the same on every chain.</p>
       <div class="split">
       <div class="split-col">
       <div class="receive">
-        <div><span class="label">Ledger address</span><strong id="ledger-address" class="mono"></strong></div>
-        <button id="receive" class="btn btn-soft" type="button">Copy address</button>
+        <div><span class="label">Your Ledger address</span><strong id="ledger-address" class="mono"></strong></div>
+        <button id="receive" class="btn btn-soft" type="button">Copy</button>
       </div>
       <div class="ledger-table" id="ledger-table" role="table" aria-label="Ledger balances"></div>
       </div>
       <div class="form send-form">
-        <div class="pills" role="radiogroup" aria-label="Send to">
-          <button class="pill" type="button" role="radio" data-mode="ledger" aria-checked="true">Send to a Ledger</button>
-          <button class="pill" type="button" role="radio" data-mode="wallet" aria-checked="false">Send to a wallet</button>
-        </div>
         <div class="pair">
-        <div class="field" id="send-chain-field"><span class="label">On</span><div class="pills" id="send-chains" role="radiogroup" aria-label="Chain"></div></div>
-        <div class="field"><span class="label">Coin</span><div class="pills" id="send-assets" role="radiogroup" aria-label="Coin"></div></div>
+        <label class="field" id="send-chain-field"><span class="label">On</span><select id="send-chains" class="select" aria-label="Chain"></select></label>
+        <label class="field"><span class="label">Coin</span><select id="send-assets" class="select" aria-label="Coin"></select></label>
         </div>
         <div class="pair">
         <div class="field">
@@ -134,12 +124,13 @@
       <h2 id="s3">Bridge</h2>
       <div class="form">
         <div class="route">
-          <div class="side"><span class="label">From</span><strong id="from-name"></strong><span class="mono faint" id="from-id"></span></div>
+          <label class="side"><span class="label">From</span><select id="from-chain" aria-label="From chain"></select><span class="mono faint" id="from-id"></span></label>
           <button id="swap" class="swap" type="button" aria-label="Swap direction">⇄</button>
-          <div class="side"><span class="label">To</span><strong id="to-name"></strong><span class="mono faint" id="to-id"></span></div>
+          <label class="side"><span class="label">To</span><select id="to-chain" aria-label="To chain"></select><span class="mono faint" id="to-id"></span></label>
         </div>
+        <p class="claim" id="route-note"></p>
 <div class="pair">
-        <div class="field"><span class="label">Coin</span><div class="pills" id="assets" role="radiogroup" aria-label="Coin"></div></div>
+        <label class="field"><span class="label">Coin</span><select id="assets" class="select" aria-label="Coin"></select></label>
         <div class="field">
           <span class="label">Amount</span>
           <div class="amount"><input id="amount" inputmode="decimal" placeholder="0.0" /><button id="max" class="chip" type="button">Max</button></div>
@@ -170,7 +161,7 @@
       </div>
       <details class="how">
         <summary>How it works and contracts</summary>
-        <p class="small">Each action is signed in this browser with ML-DSA-87. The bridge service checks the signature, then its attestors co-sign the action and the relayer submits it, paying the gas. Your Ledger address is derived from your ML-DSA-87 public key, the way an Ethereum address is derived from a wallet key. On the chain that is not a coin's home, the coin is an ERC-20 token under its own name (tARITHM on Hegotá, tETH and tUSD on Arithmos), so your balance shows on that chain's explorer. The contracts accept an action only with two of three attestor signatures, the Ledger's next nonce, enough balance, and for a bridge, coins locked on the other chain.</p>
+        <p class="small">Arithmos Testnet is the hub: every coin's reserve is held there and claims are paid from it. Hegotá devnet-0 and BNB Smart Chain Testnet are spokes, where each coin is an ERC-20 token under its own name, backed 1:1 by what the hub holds locked for that chain. A bridge between two spokes passes the hub, which moves the backing from one to the other. On Arithmos and Hegotá each action is signed with ML-DSA-87: the bridge service checks the signature, two of three attestors co-sign it and the relayer submits it, paying the gas. On BNB Smart Chain your Ledger keeps the same address: the first time you use it, the attestors link an ML-DSA-65 key derived from your key to that address, after checking your ML-DSA-87 signature. From then on each action there is signed with ML-DSA-65 and the contract verifies it on-chain through the chain's post-quantum precompile. The contracts have no owner, pause or upgrade.</p>
         <dl class="contracts" id="contracts"></dl>
       </details>
       <div class="actions"><button class="btn btn-ghost" type="button" data-go="3">Ledger</button><button class="btn" type="button" data-go="4">New bridge</button></div>
@@ -189,12 +180,12 @@
   </div>
 
   <footer class="foot">
-    <span>Arithmos Testnet 7777001 ⇄ Hegotá devnet-0 705632405</span>
+    <span>Arithmos Testnet 7777001 · Hegotá devnet-0 705632405 · BNB Smart Chain Testnet 97</span>
     <a href="https://docs.arithmos.fun" target="_blank" rel="noreferrer">Docs</a>
   </footer>
 
   <script src="/vendor/ethers.umd.min.js"></script>
-  <script src="/ml-dsa.js"></script>
+  <script src="/ml-dsa-65.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

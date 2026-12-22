@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Recent bridges · Arithmos Testnet Bridge</title>
-  <meta name="description" content="Recent bridges between Arithmos Testnet and Hegotá devnet-0 from every testnet Ledger, with links to both explorers." />
+  <meta name="description" content="Recent bridges between Arithmos Testnet, Hegotá devnet-0 and BNB Smart Chain Testnet from every testnet Ledger, with links to the explorers." />
   <link rel="icon" href="/favicon.png" type="image/png" />
   <link rel="preload" href="/inter.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/styles.css" />
@@ -18,8 +18,6 @@
     </a>
     <nav class="bar-links">
       <a class="keep" href="/bridges" aria-current="page">Recent bridges</a>
-      <a href="https://testnet-explorer.arithmos.fun" target="_blank" rel="noreferrer">Arithmos explorer</a>
-      <a href="https://dora.hegota-devnet-0.ethpandaops.io" target="_blank" rel="noreferrer">Hegotá explorer</a>
       <a class="btn btn-small keep" href="/">Open bridge</a>
     </nav>
   </header>
@@ -28,8 +26,8 @@
     <section class="head">
       <h1>Recent bridges</h1>
       <div class="head-copy">
-      <p class="lede">Every bridge between Arithmos Testnet and Hegotá devnet-0, from every Ledger, newest first. Each one links to its transactions on both explorers.</p>
-      <p class="note">Testnet only. tETH, tUSD and tARITHM have no value.</p>
+      <p class="lede">Every bridge between Arithmos Testnet, Hegotá devnet-0 and BNB Smart Chain Testnet, from every Ledger, newest first. Each one links to its transactions on the explorers.</p>
+      <p class="note">Testnet only. tARITHM, tArithmETH, tArithmBNB and tArithmUSDC have no value.</p>
       </div>
     </section>
 
@@ -38,12 +36,13 @@
         <div class="feed-stats">
           <div class="feed-stat"><strong id="stat-delivered">–</strong><span>Delivered</span></div>
           <div class="feed-stat"><strong id="stat-moving">–</strong><span>In progress</span></div>
-          <div class="feed-stat"><strong id="stat-total">–</strong><span>Bridges in total</span></div>
+          <div class="feed-stat"><strong id="stat-total">–</strong><span>Total</span></div>
         </div>
         <div class="pills" id="route" role="radiogroup" aria-label="Direction">
-          <button class="pill" type="button" role="radio" aria-checked="true" data-route="all">Both ways</button>
+          <button class="pill" type="button" role="radio" aria-checked="true" data-route="all">All</button>
           <button class="pill" type="button" role="radio" aria-checked="false" data-route="7777001">From Arithmos</button>
           <button class="pill" type="button" role="radio" aria-checked="false" data-route="705632405">From Hegotá</button>
+          <button class="pill" type="button" role="radio" aria-checked="false" data-route="97">From BNB</button>
         </div>
       </div>
       <p id="feed-empty" class="faint">Loading…</p>
@@ -52,7 +51,7 @@
   </main>
 
   <footer class="foot">
-    <span>Arithmos Testnet 7777001 ⇄ Hegotá devnet-0 705632405</span>
+    <span>Arithmos Testnet 7777001 · Hegotá devnet-0 705632405 · BNB Smart Chain Testnet 97</span>
     <a href="https://docs.arithmos.fun" target="_blank" rel="noreferrer">Docs</a>
   </footer>
 

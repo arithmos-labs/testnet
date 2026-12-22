@@ -3,7 +3,7 @@
   const $ = (id) => document.getElementById(id);
   const escape = (s) => String(s).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
   const short = (v) => (v ? `${v.slice(0, 8)}…${v.slice(-6)}` : "");
-  const txUrl = (c, hash) => (c.chainId === 7777001 ? `${c.explorer}/#tx/${hash}` : `${c.explorer}/tx/${hash}?v=transfers`);
+  const txUrl = (c, hash) => (c.hub ? `${c.explorer}/#tx/${hash}` : c.pq ? `${c.explorer}/tx/${hash}` : `${c.explorer}/tx/${hash}?v=transfers`);
   const finished = (r) => ["done", "delivered", "failed"].includes(r.state);
   function amountText(wei) {
     const v = BigInt(wei), whole = v / 10n ** 18n, frac = (v % 10n ** 18n).toString().padStart(18, "0").slice(0, 4).replace(/0+$/, "");
@@ -15,7 +15,7 @@
     const src = chain(r.chainId), dst = chain(r.peerChainId);
     const label = r.state === "failed" ? "Not completed" : finished(r) ? "Done" : "In progress";
     const links = [r.sourceTx && `<a href="${txUrl(src, r.sourceTx)}" target="_blank" rel="noreferrer">${escape(src.name)} ↗</a>`, r.deliveryTx && `<a href="${txUrl(dst, r.deliveryTx)}" target="_blank" rel="noreferrer">${escape(dst.name)} ↗</a>`].filter(Boolean).join("");
-    return `<li class="transfer"><strong>Bridge ${amountText(r.amount)} ${escape(r.symbol)}</strong><span class="state ${r.state === "failed" ? "rejected" : finished(r) ? "delivered" : ""}">${label}</span><span class="route-line">${escape(src.name)} → ${escape(dst.name)} · ${short(r.account)} · ${new Date(r.createdAt).toLocaleString()}</span>${links ? `<span class="links">${links}</span>` : ""}</li>`;
+    return `<li class="transfer"><strong>Bridge ${amountText(r.amount)} ${escape(r.symbol)}</strong><span class="state ${r.state === "failed" ? "rejected" : finished(r) ? "delivered" : ""}">${label}</span><span class="route-line">${escape(src.name)} → ${r.via ? `${escape(chain(r.via).short || "")} → ` : ""}${escape(dst.name)} · ${short(r.account)} · ${new Date(r.createdAt).toLocaleString()}</span>${links ? `<span class="links">${links}</span>` : ""}</li>`;
   }
   function render() {
     const list = bridges.filter((r) => route === "all" || String(r.chainId) === route);

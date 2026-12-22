@@ -1,10 +1,12 @@
-// Executes accepted actions. Each action becomes an operation signed by 2 of the 3 attestor keys and
-// submitted by the relayer, who pays gas on both chains. A bridge action is executed on the source chain
-// (OUT) and, once that block is final, delivered on the other chain (IN). Every step is idempotent:
-// the contract refuses an operation ID it has seen, so retries are safe.
-import { Contract, ZeroAddress, parseUnits } from "ethers";
-import { KIND } from "../config.mjs";
-import { BRIDGE_ABI, PQ_BRIDGE_ABI, feesFor, gasLimitFor, inOpId, opTuple, receiptOf, signOp } from "../lib.mjs";
+// Executes accepted actions. An ML-DSA-87 action becomes an operation signed by 2 of the 3 attestor keys; an ML-DSA-65
+// action on BNB Smart Chain testnet is submitted as signed and verified by the spoke itself, after a one-time link of
+// the Ledger's ML-DSA-65 key to its address. The relayer pays gas on
+// every chain. A bridge is executed on the source chain (OUT) and, once that block is final, delivered on the
+// destination (IN). Between two spokes it passes the hub first (FORWARD), which moves the backing from the source
+// spoke to the destination spoke. Every step is idempotent: a contract refuses an operation ID it has seen.
+import { Contract, ZeroAddress, ZeroHash, keccak256, parseUnits } from "ethers";
+import { HUB, KIND } from "../config.mjs";
+import { PQ_SPOKE_ABI, abiFor, feesFor, forwardOpId, gasLimitFor, inOpId, linkOpId, opTuple, receiptOf, signOp } from "../lib.mjs";
 
 export const PRIORITY_FEE = parseUnits("1", "gwei");
 export const fees = feesFor;
@@ -26,7 +28,7 @@ export class Engine {
 
   contract(chainId, signer = false) {
     const side = this.sides[chainId];
-    return new Contract(side.bridge, BRIDGE_ABI, signer ? this.relayer.connect(side.provider) : side.provider);
+    return new Contract(side.bridge, abiFor(side.chain), signer ? this.relayer.connect(side.provider) : side.provider);
   }
 
   async run(chainId, op) {
@@ -51,14 +53,33 @@ export class Engine {
   }
 
   /**
-   * Submits a Ledger action that the Ledger signed with ML-DSA-65 (post-quantum lane, BSC testnet). The contract
+   * Submits a Ledger action that the Ledger signed with ML-DSA-65 (BNB Smart Chain testnet). The spoke
    * verifies the signature itself through the chain's precompile; the relayer only pays the gas.
    */
   async runPq(record) {
     const side = this.sides[record.chainId];
-    const bridge = new Contract(side.bridge, PQ_BRIDGE_ABI, this.relayer.connect(side.provider));
+    const bridge = new Contract(side.bridge, PQ_SPOKE_ABI, this.relayer.connect(side.provider));
     if (await bridge.executed(record.id)) return null;
-    const action = [KIND[record.kind === "bridge" ? "out" : record.kind], BigInt(record.amount), BigInt(record.nonce), record.peerAccount || ZeroAddress, record.recipient || ZeroAddress];
+    // First use on this chain: link the Ledger's ML-DSA-65 key to its address (the attestors checked its ML-DSA-87
+    // signature over the link when the action was accepted), and wait for it before the action itself.
+    if ((await bridge.keyOf(record.account)) === ZeroHash) {
+      const keyHash = keccak256(record.pq.publicKey);
+      const link = {
+        id: linkOpId(record.chainId, record.account, keyHash), kind: KIND.link, account: record.account, asset: keyHash,
+        amount: 0n, nonce: 0n, peerChainId: 0, peerAccount: ZeroAddress, recipient: ZeroAddress,
+      };
+      const sent = await this.run(record.chainId, link);
+      if (sent) {
+        record.linkTx = sent.hash;
+        this.log(`[bridge] link ML-DSA-65 key for ${record.account.slice(0, 10)} on ${record.chainId}: ${sent.hash}`);
+        const receipt = await sent.wait();
+        if (receipt?.status !== 1) throw new Error("the key link did not go through");
+      }
+    }
+    const action = [
+      KIND[record.kind === "bridge" ? "out" : record.kind], record.asset, BigInt(record.amount), BigInt(record.nonce),
+      record.peerAccount || ZeroAddress, record.recipient || ZeroAddress, record.kind === "bridge" ? record.peerChainId : 0,
+    ];
     const data = bridge.interface.encodeFunctionData("act", [action, record.pq.publicKey, record.pq.signature]);
     const from = this.relayer.address;
     try {
@@ -110,6 +131,34 @@ export class Engine {
     if (record.state === "confirmed") {
       const head = await side.provider.getBlockNumber();
       if (record.sourceBlock && head - record.sourceBlock + 1 < side.chain.confirmations) return;
+      // Between two spokes, the hub first moves the backing from the source spoke to the destination spoke.
+      if (record.chainId !== HUB.chainId && record.peerChainId !== HUB.chainId) {
+        const op = {
+          id: forwardOpId(record.chainId, record.id), kind: KIND.forward, account: record.account, asset: record.asset, amount: BigInt(record.amount),
+          nonce: BigInt(record.peerChainId), peerChainId: record.chainId, peerAccount: record.peerAccount, recipient: ZeroAddress,
+        };
+        record.forwardId = op.id;
+        const sent = await this.run(HUB.chainId, op);
+        if (sent) { record.forwardTx = sent.hash; this.log(`[bridge] forward ${record.symbol} ${record.id.slice(0, 10)} through the hub: ${sent.hash}`); }
+        record.state = "forwarding";
+        await this.store.save();
+        return;
+      }
+      record.state = "forwarded";
+    }
+    if (record.state === "forwarding") {
+      const hub = this.sides[HUB.chainId];
+      if (record.forwardTx) {
+        const receipt = await receiptOf(hub.provider, record.forwardTx);
+        if (!receipt) return;
+        if (receipt.status !== 1) { record.state = "confirmed"; record.forwardTx = undefined; return; }
+      } else if (!(await this.contract(HUB.chainId).executed(record.forwardId))) {
+        record.state = "confirmed";
+        return;
+      }
+      record.state = "forwarded";
+    }
+    if (record.state === "forwarded") {
       const inOp = {
         id: inOpId(record.chainId, record.id), kind: KIND.in, account: record.peerAccount, asset: record.asset, amount: BigInt(record.amount),
         nonce: 0n, peerChainId: record.chainId, peerAccount: record.account, recipient: ZeroAddress,
@@ -125,9 +174,9 @@ export class Engine {
       if (record.deliveryTx) {
         const receipt = await receiptOf(dest.provider, record.deliveryTx);
         if (!receipt) return;
-        if (receipt.status !== 1) { record.state = "confirmed"; record.deliveryTx = undefined; return; }
+        if (receipt.status !== 1) { record.state = "forwarded"; record.deliveryTx = undefined; return; }
       } else if (!(await this.contract(record.peerChainId).executed(record.deliveryId))) {
-        record.state = "confirmed";
+        record.state = "forwarded";
         return;
       }
       record.state = "delivered";

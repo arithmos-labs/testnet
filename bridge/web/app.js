@@ -1,17 +1,19 @@
-// Arithmos Testnet Bridge page. No wallet: the account is an ML-DSA-87 key made in this browser,
-// stored encrypted with the user's password (same format as the mainnet Ledger, separate storage keys).
+// Arithmos Testnet Ledger page. No wallet: the account is an ML-DSA-87 key made in this browser, stored encrypted with
+// the user's password (same format as the mainnet Ledger, separate storage keys). On BNB Smart Chain testnet the Ledger
+// also signs with an ML-DSA-65 key derived from it, linked once to the same address.
 (() => {
   "use strict";
   const { AbiCoder, keccak256, toUtf8Bytes, hexlify, formatEther, parseEther, getAddress, isAddress, ZeroAddress } = window.ethers;
-  const ML = window.ArithmosMlDsa;
+  const ML = window.ArithmosMlDsa65;
   const KEY = "arithmos-testnet-bridge:ledger-key";
   const BACKUP = "arithmos-testnet-bridge:backup-saved";
   const LAST = "arithmos-testnet-bridge:last-action";
+  const LINK_TYPEHASH = keccak256(toUtf8Bytes("ArithmosTestnetLedgerLink(uint256 chainId,address bridge,address account,bytes32 key)"));
   const ACTION_TYPEHASH = keccak256(toUtf8Bytes("ArithmosTestnetLedgerAction(uint256 chainId,address bridge,address account,uint256 nonce,uint8 kind,bytes32 asset,uint256 amount,uint256 peerChainId,address peerAccount,address recipient)"));
   const coder = AbiCoder.defaultAbiCoder();
   const $ = (id) => document.getElementById(id);
 
-  const state = { step: 1, config: null, credential: null, account: null, publicKey: null, view: null, from: null, asset: "tUSD", sendMode: "ledger", sendChain: 705632405, sendAsset: "tUSD", lookup: null, turnstile: null, turnstileToken: null, watching: null };
+  const state = { step: 1, config: null, credential: null, account: null, publicKey: null, view: null, from: null, to: null, asset: "tARITHM", sendMode: "ledger", sendChain: 7777001, sendAsset: "tARITHM", lookup: null, turnstile: null, turnstileToken: null, watching: null };
 
   /* ---------- helpers ---------- */
   const storage = () => { try { return window.localStorage; } catch { return null; } };
@@ -21,9 +23,11 @@
   const chains = () => state.config?.chains || [];
   const chain = (id) => chains().find((c) => c.chainId === Number(id));
   const asset = (symbol) => state.config.assets.find((a) => a.symbol === symbol);
-  const other = (id) => chains().find((c) => c.chainId !== Number(id));
-  const txUrl = (c, hash) => (c.chainId === 7777001 ? `${c.explorer}/#tx/${hash}` : `${c.explorer}/tx/${hash}?v=transfers`);
-  const addressUrl = (c, a) => (c.chainId === 7777001 ? `${c.explorer}/#address/${a}` : `${c.explorer}/search?q=${a}`);
+  const hub = () => chain(state.config?.hub);
+  const txUrl = (c, hash) => (c.hub ? `${c.explorer}/#tx/${hash}` : c.pq ? `${c.explorer}/tx/${hash}` : `${c.explorer}/tx/${hash}?v=transfers`);
+  const addressUrl = (c, a) => (c.hub ? `${c.explorer}/#address/${a}` : c.pq ? `${c.explorer}/address/${a}` : `${c.explorer}/search?q=${a}`);
+  /** The Ledger address: the same on every chain. */
+  const accountOn = () => state.account;
   const escape = (s) => String(s).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
   function amountText(wei, digits = 4) {
     const [whole, frac = ""] = formatEther(BigInt(wei)).split(".");
@@ -70,6 +74,7 @@
     state.address = getAddress(`0x${keccak256(state.publicKey).slice(-40)}`);
     state.account = state.address.toLowerCase();
     set(KEY, JSON.stringify(credential));
+    set("arithmos-testnet-bridge:ml-dsa-65-public-key", null); // no longer used
   }
   function renderKey() {
     const has = Boolean(state.credential);
@@ -164,20 +169,31 @@
   async function signAndSend(action, summary, messageId) {
     const password = await askPassword(summary);
     if (!password) return null;
-    say(messageId, "Signing with ML-DSA-87…");
     const c = chain(action.chainId);
+    say(messageId, `Signing with ${c.scheme}…`);
     const view = await refreshAccount();
+    const who = state.account;
+    if (!view.chains[c.chainId]) throw new Error(`${c.name} is not reachable right now. Try again.`);
     const nonce = view.chains[c.chainId].nonce;
     const kind = { claim: 1, bridge: 2, withdraw: 4, transfer: 5 }[action.kind];
-    const peerChainId = action.kind === "bridge" ? other(c.chainId).chainId : 0;
+    const peerChainId = action.kind === "bridge" ? action.peerChainId : 0;
+    // A bridge goes to your own Ledger (the same address on every chain) unless another Ledger is named.
     const peerAccount = action.kind === "bridge" ? (action.peerAccount || state.account) : action.kind === "transfer" ? action.peerAccount : ZeroAddress;
     const hash = keccak256(coder.encode(
       ["bytes32", "uint256", "address", "address", "uint256", "uint8", "bytes32", "uint256", "uint256", "address", "address"],
-      [ACTION_TYPEHASH, c.chainId, state.config.bridges[c.chainId], state.account, nonce, kind, asset(action.asset).id, action.amount, peerChainId, peerAccount, action.recipient || ZeroAddress],
+      [ACTION_TYPEHASH, c.chainId, state.config.bridges[c.chainId], who, nonce, kind, asset(action.asset).id, action.amount, peerChainId, peerAccount, action.recipient || ZeroAddress],
     ));
-    const signature = await ML.signActionHash(password, state.credential, hash);
+    let signature, link;
+    if (c.pq) {
+      // BNB Smart Chain: the ML-DSA-65 signature the chain verifies, plus the ML-DSA-87 signature linking that key to this Ledger.
+      const signed = await ML.signActionHash65(password, state.credential, hash);
+      signature = signed.signature;
+      const linkHash = keccak256(coder.encode(["bytes32", "uint256", "address", "address", "bytes32"], [LINK_TYPEHASH, c.chainId, state.config.bridges[c.chainId], who, keccak256(signed.publicKey)]));
+      link = { publicKey65: signed.publicKey, signature: await ML.signActionHash(password, state.credential, linkHash) };
+    } else signature = await ML.signActionHash(password, state.credential, hash);
+    const publicKey = state.publicKey;
     say(messageId, "Sending…");
-    const body = { publicKey: state.publicKey, signature, action: { ...action, amount: action.amount.toString(), nonce }, turnstileToken: action.kind === "claim" ? state.turnstileToken : undefined };
+    const body = { publicKey, signature, link, action: { ...action, peerAccount: action.kind === "bridge" || action.kind === "transfer" ? peerAccount : undefined, amount: action.amount.toString(), nonce }, turnstileToken: action.kind === "claim" ? state.turnstileToken : undefined };
     try {
       const { action: record } = await api("/api/action", body);
       set(LAST, record.id);
@@ -191,25 +207,25 @@
   function renderCoins() {
     const box = $("coins");
     box.innerHTML = "";
+    const h = hub();
     for (const a of state.config.assets) {
-      const home = chain(a.home);
-      const info = state.view?.chains?.[home.chainId]?.assets?.[a.symbol];
+      const info = state.view?.chains?.[h.chainId]?.assets?.[a.symbol];
       const next = info?.nextClaimAt || 0;
       const waiting = next > Date.now();
-      const away = other(home.chainId);
+      const elsewhere = chains().filter((c) => !c.hub && balance(c.chainId, a.symbol) > 0n).map((c) => `${amountText(balance(c.chainId, a.symbol))} on ${escape(c.short)}`);
       const el = document.createElement("div");
       el.className = "coin";
       el.innerHTML = `
-        <div class="coin-top"><strong>${a.symbol}</strong><span class="faint">${escape(a.name)}, home on ${escape(home.name)}</span></div>
-        <div class="coin-balance">${amountText(balance(home.chainId, a.symbol))}</div>
-        <p class="faint small">${balance(away.chainId, a.symbol) > 0n ? `Plus ${amountText(balance(away.chainId, a.symbol))} on ${escape(away.name)}. ` : ""}${waiting ? `Next claim in ${countdown(next)}.` : `Claim ${amountText(a.claim)} every 24 hours.`}</p>
+        <div class="coin-top"><strong>${a.symbol}</strong><span class="faint">${escape(a.name)}</span></div>
+        <div class="coin-balance">${amountText(balance(h.chainId, a.symbol))}</div>
+        <p class="faint small">${elsewhere.length ? `Plus ${elsewhere.join(", ")}. ` : ""}${waiting ? `Next claim in ${countdown(next)}.` : `Claim ${amountText(a.claim)} every 24 hours.`}</p>
         <button class="btn btn-soft" type="button" data-claim="${a.symbol}" ${waiting || !state.config.configured ? "disabled" : ""}>${waiting ? "Claimed" : `Claim ${amountText(a.claim)} ${a.symbol}`}</button>`;
       box.append(el);
     }
     box.querySelectorAll("[data-claim]").forEach((b) => b.addEventListener("click", () => claim(b.dataset.claim, b)));
   }
   async function claim(symbol, button) {
-    const a = asset(symbol), home = chain(a.home);
+    const a = asset(symbol), home = hub();
     if (state.config.turnstileSiteKey && !state.turnstileToken) return say("s2-message", "Complete the security check above first.", "error");
     button.disabled = true;
     try {
@@ -224,16 +240,17 @@
   function renderLedger() {
     $("ledger-address").textContent = state.address;
     const cs = chains();
-    $("ledger-table").innerHTML = `<div class="row head" role="row"><strong role="columnheader">Coin</strong>${cs.map((c) => `<span role="columnheader">${escape(c.name)}</span>`).join("")}</div>`
+    $("ledger-table").style.setProperty("--cols", String(cs.length));
+    $("ledger-table").innerHTML = `<div class="row head" role="row"><strong role="columnheader">Coin</strong>${cs.map((c) => `<span role="columnheader">${escape(c.short)}</span>`).join("")}</div>`
       + state.config.assets.map((a) => `<div class="row" role="row"><strong role="cell">${a.symbol}</strong>${cs.map((c) => `<span role="cell" class="${balance(c.chainId, a.symbol) > 0n ? "" : "faint"}">${amountText(balance(c.chainId, a.symbol))}</span>`).join("")}</div>`).join("");
     const wallet = state.sendMode === "wallet";
     document.querySelectorAll("[data-mode]").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.mode === state.sendMode)));
     const a = asset(state.sendAsset);
 
-    $("send-chains").innerHTML = cs.map((c) => `<button class="pill" type="button" role="radio" aria-checked="${c.chainId === state.sendChain}" data-send-chain="${c.chainId}">${escape(c.name.split(" ")[0])}</button>`).join("");
-    $("send-assets").innerHTML = state.config.assets.map((x) => `<button class="pill" type="button" role="radio" aria-checked="${x.symbol === state.sendAsset}" data-send-asset="${x.symbol}">${x.symbol}</button>`).join("");
+    $("send-chains").innerHTML = cs.map((c) => `<option value="${c.chainId}" ${c.chainId === state.sendChain ? "selected" : ""}>${escape(c.name)}</option>`).join("");
+    $("send-assets").innerHTML = state.config.assets.map((x) => `<option value="${x.symbol}" ${x.symbol === state.sendAsset ? "selected" : ""}>${x.symbol} · ${amountText(balance(state.sendChain, x.symbol))}</option>`).join("");
     const c = chain(state.sendChain);
-    const form = a.home === c.chainId ? (a.symbol === "tUSD" ? "the tUSD token" : `${escape(c.native.symbol)}, the chain's own coin`) : `the ${a.symbol} ERC-20 token`;
+    const form = c.hub && a.native ? `${escape(c.native.symbol)}, the chain's own coin` : `the ${a.symbol} ERC-20 token`;
     $("send-available").innerHTML = wallet
       ? `Arrives in the wallet as ${form}. Available on ${escape(c.name)}: ${amountText(balance(c.chainId, a.symbol))} ${a.symbol}.`
       : `Available on ${escape(c.name)}: ${amountText(balance(c.chainId, a.symbol))} ${a.symbol}`;
@@ -250,14 +267,14 @@
     state.lookup = null;
     if (state.sendMode === "wallet" || !to) { $("send-to-check").textContent = ""; return; }
     if (!isAddress(to)) { $("send-to-check").textContent = "A Ledger address is 0x followed by 40 characters."; return; }
-    if (to.toLowerCase() === state.account) { $("send-to-check").textContent = "That is your own Ledger."; return; }
+    if (to.toLowerCase() === accountOn(chain(state.sendChain))) { $("send-to-check").textContent = "That is your own Ledger."; return; }
     $("send-to-check").textContent = "Checking…";
     lookupTimer = setTimeout(async () => {
       try {
         const { known } = await api(`/api/ledger?id=${to}`);
         if (($("send-to").value || "").trim() !== to) return;
         state.lookup = { to: to.toLowerCase(), known };
-        $("send-to-check").textContent = known ? "Arithmos Ledger found." : "No Ledger has used this address yet. If it is a wallet address, use Send to a wallet: coins sent here can only be spent with the ML-DSA key that owns it.";
+        $("send-to-check").textContent = known ? "Arithmos Ledger found." : "No Ledger has used this address yet. Coins sent here can only be spent with the ML-DSA key that owns it.";
         $("send-anyway-row").hidden = known;
         $("send-anyway").checked = false;
       } catch { $("send-to-check").textContent = ""; }
@@ -273,9 +290,9 @@
     const to = ($("send-to").value || "").trim();
     if (!isAddress(to)) return say("s3l-message", wallet ? "Enter a 0x wallet address." : "Enter the 0x Ledger address to send to.", "error");
     if (!wallet) {
-      if (to.toLowerCase() === state.account) return say("s3l-message", "That is your own Ledger.", "error");
+      if (to.toLowerCase() === accountOn(c)) return say("s3l-message", "That is your own Ledger.", "error");
       if (!state.lookup || state.lookup.to !== to.toLowerCase()) return say("s3l-message", "Checking the address. Try again in a moment.", "error");
-      if (!state.lookup.known && !$("send-anyway").checked) return say("s3l-message", "Confirm this is a Ledger address, or use Send to a wallet.", "error");
+      if (!state.lookup.known && !$("send-anyway").checked) return say("s3l-message", "Confirm this is a Ledger address.", "error");
     }
     $("send-ledger").disabled = true;
     try {
@@ -293,21 +310,28 @@
   }
 
   /* ---------- bridge ---------- */
+  function routeFix() {
+    const cs = chains();
+    if (!chain(state.from)) state.from = hub().chainId;
+    if (!chain(state.to) || state.to === state.from) state.to = (cs.find((c) => c.chainId !== state.from && (state.from === hub().chainId || c.hub)) || cs.find((c) => c.chainId !== state.from)).chainId;
+  }
   function renderBridge() {
-    const from = chain(state.from) || chains()[1] || chains()[0];
-    state.from = from.chainId;
-    const to = other(from.chainId);
-    $("from-name").textContent = from.name; $("from-id").textContent = `Chain ID ${from.chainId}`;
-    $("to-name").textContent = to.name; $("to-id").textContent = `Chain ID ${to.chainId}`;
-    $("assets").innerHTML = state.config.assets.map((a) => `<button class="pill" type="button" role="radio" aria-checked="${a.symbol === state.asset}" data-asset="${a.symbol}">${a.symbol}</button>`).join("");
-    $("assets").querySelectorAll("[data-asset]").forEach((b) => b.addEventListener("click", () => { state.asset = b.dataset.asset; renderBridge(); }));
+    routeFix();
+    const from = chain(state.from), to = chain(state.to), cs = chains();
+    $("from-chain").innerHTML = cs.map((c) => `<option value="${c.chainId}" ${c.chainId === from.chainId ? "selected" : ""}>${escape(c.name)}</option>`).join("");
+    $("to-chain").innerHTML = cs.filter((c) => c.chainId !== from.chainId).map((c) => `<option value="${c.chainId}" ${c.chainId === to.chainId ? "selected" : ""}>${escape(c.name)}</option>`).join("");
+    $("from-id").textContent = `Chain ID ${from.chainId} · ${from.scheme}${from.pq ? ", verified on-chain" : ""}`;
+    $("to-id").textContent = `Chain ID ${to.chainId} · ${to.scheme}${to.pq ? ", verified on-chain" : ""}`;
+    $("route-note").textContent = !from.hub && !to.hub ? `Goes through ${hub().name}, where the backing moves from ${from.short} to ${to.short}. One signature.` : "";
+    $("assets").innerHTML = state.config.assets.map((a) => `<option value="${a.symbol}" ${a.symbol === state.asset ? "selected" : ""}>${a.symbol} · ${amountText(balance(from.chainId, a.symbol))}</option>`).join("");
+    $("peer-account").placeholder = "0x… their Ledger address (leave empty for your own)";
     const have = balance(from.chainId, state.asset);
     $("available").innerHTML = have > 0n
       ? `Available on ${escape(from.name)}: ${amountText(have)} ${state.asset}`
-      : `No ${state.asset} on ${escape(from.name)} yet. <button class="link" type="button" data-go="2">Get test coins</button>`;
+      : `No ${state.asset} on ${escape(from.name)} yet. ${from.hub ? `<button class="link" type="button" data-go="2">Get test coins</button>` : `Bridge some from ${escape(hub().short)} first.`}`;
   }
   async function bridge() {
-    const from = chain(state.from), to = other(from.chainId);
+    const from = chain(state.from), to = chain(state.to);
     let amount;
     try { amount = parseEther(($("amount").value || "").trim()); } catch { return say("s3-message", "Enter an amount, like 25.", "error"); }
     if (amount <= 0n) return say("s3-message", "Enter an amount above zero.", "error");
@@ -316,8 +340,8 @@
     if (peer && !isAddress(peer)) return say("s3-message", "A Ledger address is 0x followed by 40 characters.", "error");
     $("send").disabled = true;
     try {
-      const record = await signAndSend({ kind: "bridge", chainId: from.chainId, asset: state.asset, amount, peerAccount: peer || undefined },
-        `Bridge <strong>${amountText(amount)} ${state.asset}</strong> from ${escape(from.name)} to ${escape(to.name)}${peer ? ` for Ledger <span class="mono">${short(getAddress(peer))}</span>` : ""}.`, "s3-message");
+      const summary = `Bridge <strong>${amountText(amount)} ${state.asset}</strong> from ${escape(from.name)} to ${escape(to.name)}${peer ? ` for Ledger <span class="mono">${short(getAddress(peer))}</span>` : ""}.${from.pq ? " BNB Smart Chain verifies this ML-DSA-65 signature on-chain." : ""}`;
+      const record = await signAndSend({ kind: "bridge", chainId: from.chainId, asset: state.asset, amount, peerChainId: to.chainId, peerAccount: peer || undefined }, summary, "s3-message");
       if (!record) { say("s3-message", ""); return; }
       $("amount").value = "";
       say("s3-message", "");
@@ -327,11 +351,12 @@
   }
 
   /* ---------- activity ---------- */
-  const incoming = (r) => r.account !== state.account && r.peerAccount === state.account;
+  const mine = (a) => a && a === state.account;
+  const incoming = (r) => !mine(r.account) && mine(r.peerAccount);
   function title(r) {
     if (incoming(r)) return `Received ${amountText(r.amount)} ${r.symbol} from ${short(getAddress(r.account))}`;
     if (r.kind === "transfer") return `Send ${amountText(r.amount)} ${r.symbol} to ${short(getAddress(r.peerAccount))}`;
-    if (r.kind === "bridge" && r.peerAccount !== r.account) return `Bridge ${amountText(r.amount)} ${r.symbol} to ${short(getAddress(r.peerAccount))}`;
+    if (r.kind === "bridge" && !mine(r.peerAccount)) return `Bridge ${amountText(r.amount)} ${r.symbol} to ${short(getAddress(r.peerAccount))}`;
     return { claim: `Claim ${amountText(r.amount)} ${r.symbol}`, bridge: `Bridge ${amountText(r.amount)} ${r.symbol}`, withdraw: `Send ${amountText(r.amount)} ${r.symbol} to a wallet` }[r.kind];
   }
   const finished = (r) => ["done", "delivered", "failed"].includes(r.state);
@@ -339,13 +364,15 @@
     const src = chain(r.chainId), dst = r.peerChainId ? chain(r.peerChainId) : null;
     const sent = ["submitted", "confirmed", "delivering", "delivered", "done"].includes(r.state);
     const settled = ["confirmed", "delivering", "delivered", "done"].includes(r.state);
-    const list = [{ text: "ML-DSA-87 signature verified", done: true }];
+    const list = [{ text: src.pq ? "ML-DSA-65 signature checked, then verified on-chain" : "ML-DSA-87 signature verified", done: true }];
     if (r.kind === "claim") list.push({ text: `Credited on ${src.name}`, sub: settled ? "" : "Waiting for the block", done: settled, active: !settled });
     if (r.kind === "withdraw") list.push({ text: `Sent to wallet ${short(r.recipient)} on ${src.name}`, done: settled, active: !settled });
     if (r.kind === "transfer") list.push({ text: `${incoming(r) ? "Credited to your Ledger" : `Credited to Ledger ${short(getAddress(r.peerAccount))}`} on ${src.name}`, done: settled, active: !settled });
     if (r.kind === "bridge") {
-      list.push({ text: `Locked on ${src.name}`, sub: settled ? "" : sent ? `Waiting for ${src.confirmations} confirmation${src.confirmations > 1 ? "s" : ""}` : "Sending", done: settled, active: !settled });
-      list.push({ text: `Credited on ${dst.name}`, done: r.state === "delivered", active: settled && r.state !== "delivered" });
+      const forwarded = ["forwarded", "delivering", "delivered"].includes(r.state);
+      list.push({ text: `${src.hub ? "Locked" : "Burned"} on ${src.name}`, sub: settled ? "" : sent ? `Waiting for ${src.confirmations} confirmation${src.confirmations > 1 ? "s" : ""}` : "Sending", done: settled, active: !settled });
+      if (r.via) list.push({ text: `Backing moved through ${chain(r.via).name}`, done: forwarded, active: settled && !forwarded });
+      list.push({ text: `Credited on ${dst.name}`, done: r.state === "delivered", active: (r.via ? forwarded : settled) && r.state !== "delivered" });
     }
     if (r.state === "failed") list.push({ text: "Not completed", sub: r.error || "", failed: true });
     return list;
@@ -355,19 +382,19 @@
     const tile = (c, hash, label) => hash
       ? `<a class="explorer" href="${txUrl(c, hash)}" target="_blank" rel="noreferrer"><span>${label} on ${escape(c.name)}</span><strong>${short(hash)} ↗</strong></a>`
       : `<span class="explorer pending"><span>${label} on ${escape(c.name)}</span><strong>Pending</strong></span>`;
-    return tile(src, r.sourceTx, "Transaction") + (dst ? tile(dst, r.deliveryTx, "Delivery") : "");
+    return tile(src, r.sourceTx, "Transaction") + (r.via ? tile(chain(r.via), r.forwardTx, "Through the hub") : "") + (dst ? tile(dst, r.deliveryTx, "Delivery") : "");
   }
   function renderCurrent(r) {
     $("current").hidden = !r;
     if (!r) return;
     const src = chain(r.chainId), dst = r.peerChainId ? chain(r.peerChainId) : null;
     $("current-title").textContent = title(r);
-    $("current-sub").textContent = dst ? `${src.name} → ${dst.name}` : src.name;
+    $("current-sub").textContent = dst ? `${src.name} → ${r.via ? `${chain(r.via).short} → ` : ""}${dst.name}` : src.name;
     $("timeline").innerHTML = steps(r).map((s) => `<li class="${s.failed ? "failed" : s.done ? "done" : s.active ? "active" : ""}">${escape(s.text)}${s.sub ? `<small>${escape(s.sub)}</small>` : ""}</li>`).join("");
     $("explorers").innerHTML = explorers(r);
   }
   const kindOf = (r) => r.kind === "bridge" ? "bridge" : r.kind === "claim" ? "claim" : "send";
-  const EMPTY = { everyone: "No bridges yet. Be the first.", all: "Nothing yet. Claims, bridges, sends and coins you receive show up here.", bridge: "No bridges yet. Coins you move between Arithmos Testnet and Hegotá show up here.", send: "No sends yet. Coins you send or receive show up here.", claim: "No claims yet." };
+  const EMPTY = { everyone: "No bridges yet. Be the first.", all: "Nothing yet. Claims, bridges, sends and coins you receive show up here.", bridge: "No bridges yet. Coins you move between chains show up here.", send: "No sends yet. Coins you send or receive show up here.", claim: "No claims yet." };
   function renderHistory(all, hasCurrent = false) {
     if (all) state.historyAll = all, state.historyCurrent = hasCurrent;
     const filter = state.historyFilter || "all";
@@ -391,10 +418,10 @@
   });
   function feedItem(r) {
     const src = chain(r.chainId), dst = r.peerChainId ? chain(r.peerChainId) : null;
-    const mine = state.account && r.account === state.account.toLowerCase();
+    const own = mine(r.account);
     const label = r.state === "failed" ? "Not completed" : finished(r) ? "Done" : "In progress";
     const links = [r.sourceTx && `<a href="${txUrl(src, r.sourceTx)}" target="_blank" rel="noreferrer">${escape(src.name)} ↗</a>`, r.deliveryTx && dst && `<a href="${txUrl(dst, r.deliveryTx)}" target="_blank" rel="noreferrer">${escape(dst.name)} ↗</a>`].filter(Boolean).join("");
-    return `<li class="transfer"><strong>Bridge ${amountText(r.amount)} ${escape(r.symbol)}</strong><span class="state ${r.state === "failed" ? "rejected" : finished(r) ? "delivered" : ""}">${label}</span><span class="route-line">${dst ? `${escape(src.name)} → ${escape(dst.name)}` : escape(src.name)} · ${mine ? "You" : short(getAddress(r.account))} · ${new Date(r.createdAt).toLocaleString()}</span>${links ? `<span class="links">${links}</span>` : ""}</li>`;
+    return `<li class="transfer"><strong>Bridge ${amountText(r.amount)} ${escape(r.symbol)}</strong><span class="state ${r.state === "failed" ? "rejected" : finished(r) ? "delivered" : ""}">${label}</span><span class="route-line">${dst ? `${escape(src.name)} → ${escape(dst.name)}` : escape(src.name)} · ${own ? "You" : short(getAddress(r.account))} · ${new Date(r.createdAt).toLocaleString()}</span>${links ? `<span class="links">${links}</span>` : ""}</li>`;
   }
   async function loadFeed() {
     const data = await api("/api/bridges");
@@ -413,7 +440,9 @@
   async function loadActivity() {
     if (!state.account) return;
     try {
-      const { actions } = await api(`/api/actions?account=${state.account}`);
+      const lists = await Promise.all([state.account].filter(Boolean).map((a) => api(`/api/actions?account=${a}`).then((d) => d.actions)));
+      const seen = new Set();
+      const actions = lists.flat().filter((r) => !seen.has(r.id) && seen.add(r.id)).sort((x, y) => y.createdAt - x.createdAt);
       const lastId = get(LAST);
       const current = actions.find((r) => r.id === lastId) || actions[0] || null;
       renderCurrent(current);
@@ -452,14 +481,14 @@
     const rows = [];
     for (const c of chains()) {
       const a = state.config.bridges[c.chainId];
-      if (a) rows.push(`<dt>Bridge on ${escape(c.name)}</dt><dd><a href="${addressUrl(c, a)}" target="_blank" rel="noreferrer"><span class="full">${a}</span><span class="short">${short(a)}</span></a></dd>`);
+      if (a) rows.push(`<dt>${c.hub ? "Hub" : "Spoke"} on ${escape(c.name)}</dt><dd><a href="${addressUrl(c, a)}" target="_blank" rel="noreferrer"><span class="full">${a}</span><span class="short">${short(a)}</span></a></dd>`);
     }
     for (const c of chains()) {
       for (const [symbol, address] of Object.entries(state.config.tokens?.[c.chainId] || {})) {
         if (address) rows.push(`<dt>${symbol} token on ${escape(c.name)}</dt><dd><a href="${addressUrl(c, address)}" target="_blank" rel="noreferrer"><span class="full">${address}</span><span class="short">${short(address)}</span></a></dd>`);
       }
     }
-    if (state.config.tusd) { const h = chain(705632405); rows.push(`<dt>tUSD on ${escape(h.name)}</dt><dd><a href="${addressUrl(h, state.config.tusd)}" target="_blank" rel="noreferrer"><span class="full">${state.config.tusd}</span><span class="short">${short(state.config.tusd)}</span></a></dd>`); }
+    if (state.config.verifier) { const b = chains().find((c) => c.pq); if (b) rows.push(`<dt>ML-DSA-65 precompile on ${escape(b.name)}</dt><dd><a href="${addressUrl(b, state.config.verifier)}" target="_blank" rel="noreferrer"><span class="full">${state.config.verifier}</span><span class="short">${short(state.config.verifier)}</span></a></dd>`); }
     $("contracts").innerHTML = rows.join("");
   }
   function loadTurnstile() {
@@ -486,12 +515,15 @@
     $("account-chip").addEventListener("click", () => go(ready() ? 3 : 1, true));
     $("receive").addEventListener("click", async () => { try { await navigator.clipboard.writeText(state.address); say("s3l-message", "Ledger address copied. Share it to receive coins."); } catch { say("s3l-message", "Select the address and copy it.", "error"); } });
     document.querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", () => { state.sendMode = b.dataset.mode; say("s3l-message", ""); renderLedger(); }));
-    $("send-chains").addEventListener("click", (e) => { const b = e.target.closest("[data-send-chain]"); if (b) { state.sendChain = Number(b.dataset.sendChain); renderLedger(); } });
-    $("send-assets").addEventListener("click", (e) => { const b = e.target.closest("[data-send-asset]"); if (b) { state.sendAsset = b.dataset.sendAsset; renderLedger(); } });
+    $("send-chains").addEventListener("change", (e) => { state.sendChain = Number(e.target.value); say("s3l-message", ""); renderLedger(); });
+    $("send-assets").addEventListener("change", (e) => { state.sendAsset = e.target.value; renderLedger(); });
+    $("assets").addEventListener("change", (e) => { state.asset = e.target.value; renderBridge(); });
     $("send-max").addEventListener("click", () => { $("send-amount").value = formatEther(balance(state.sendChain, state.sendAsset)); });
     $("send-to").addEventListener("input", checkRecipient);
     $("send-ledger").addEventListener("click", sendFromLedger);
-    $("swap").addEventListener("click", () => { state.from = other(state.from).chainId; renderBridge(); });
+    $("swap").addEventListener("click", () => { [state.from, state.to] = [state.to, state.from]; say("s3-message", ""); renderBridge(); });
+    $("from-chain").addEventListener("change", (e) => { const v = Number(e.target.value); if (v === state.to) state.to = state.from; state.from = v; say("s3-message", ""); renderBridge(); });
+    $("to-chain").addEventListener("change", (e) => { state.to = Number(e.target.value); say("s3-message", ""); renderBridge(); });
     $("max").addEventListener("click", () => { $("amount").value = formatEther(balance(state.from, state.asset)); });
     $("send").addEventListener("click", bridge);
     $("sheet").addEventListener("keydown", (e) => { if (e.key === "Escape") $("sheet-cancel").click(); });

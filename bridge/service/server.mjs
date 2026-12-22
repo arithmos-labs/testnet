@@ -1,16 +1,16 @@
-// Arithmos Testnet Ledger Bridge service: attestor and relayer keys on the volume, the action API that
-// checks ML-DSA-87 signatures, the engine that executes operations on both chains, and the bridge page
-// at testnet-bridge.arithmos.fun. It also runs the post-quantum lane to BNB Smart Chain Testnet (/api/pq/*).
+// Arithmos Testnet Ledger service: attestor and relayer keys on the volume, the action API that checks every Ledger
+// signature (ML-DSA-87; on BNB Smart Chain testnet also the ML-DSA-65 signature the chain verifies itself), the engine that executes operations on the hub and
+// every spoke, and the page at testnet-bridge.arithmos.fun.
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
-import { Contract, JsonRpcProvider, ZeroAddress, formatEther, getAddress, isAddress, isHexString, parseEther } from "ethers";
-import { ARITHMOS, HEGOTA, ASSETS, BSC_TESTNET, CHAINS, KIND, PQ_ASSETS, PQ_LANE, chainById, peerOf } from "../config.mjs";
-import { BRIDGE_ABI, PQ_BRIDGE_ABI, accountOf, actionHash, sortAttestors, userOpId } from "../lib.mjs";
+import { Contract, JsonRpcProvider, ZeroAddress, ZeroHash, formatEther, getAddress, isAddress, isHexString, keccak256, parseEther } from "ethers";
+import { ASSETS, BSC_TESTNET, CHAINS, HEGOTA, HUB, KIND, chainById } from "../config.mjs";
+import { abiFor, accountOf, actionHash, linkHash, sortAttestors, userOpId } from "../lib.mjs";
 import { verifyActionHashSignature } from "../lib-ml-dsa-credential.mjs";
-import { account65Of, verifyActionHash65 } from "../lib-ml-dsa-65.mjs";
+import { verifyActionHash65 } from "../lib-ml-dsa-65.mjs";
 import { loadOrCreateKeys } from "./keys.mjs";
 import { Store } from "./store.mjs";
 import { Engine } from "./engine.mjs";
@@ -27,7 +27,6 @@ const PUBLIC_KEY_HEX = 2 + 2592 * 2;
 const SIGNATURE_HEX = 2 + 4627 * 2;
 const PUBLIC_KEY_65_HEX = 2 + 1952 * 2;
 const SIGNATURE_65_HEX = 2 + 3309 * 2;
-const PQ_CHAINS = [PQ_LANE.home, PQ_LANE.remote];
 
 export function readConfig(env = process.env) {
   const address = (name) => (env[name] && isAddress(env[name]) ? getAddress(env[name]) : null);
@@ -35,10 +34,8 @@ export function readConfig(env = process.env) {
     port: Number(env.PORT || 8080),
     host: env.HOST || "0.0.0.0",
     dataDir: env.BRIDGE_DATA_DIR || "/var/lib/bridge",
-    bridges: { [ARITHMOS.chainId]: address("BRIDGE_ARITHMOS_ADDRESS"), [HEGOTA.chainId]: address("BRIDGE_HEGOTA_ADDRESS") },
-    tusd: address("BRIDGE_TUSD_ADDRESS"),
-    // Post-quantum lane (tARITHM between Arithmos Testnet and BNB Smart Chain testnet), optional.
-    pqBridges: { [PQ_LANE.home.chainId]: address("BRIDGE_PQ_ARITHMOS_ADDRESS"), [PQ_LANE.remote.chainId]: address("BRIDGE_PQ_BSC_ADDRESS") },
+    // The hub on Arithmos Testnet and one spoke per other chain. A spoke without an address is not offered.
+    bridges: { [HUB.chainId]: address("BRIDGE_HUB_ADDRESS"), [HEGOTA.chainId]: address("BRIDGE_HEGOTA_ADDRESS"), [BSC_TESTNET.chainId]: address("BRIDGE_BSC_ADDRESS") },
     turnstileSiteKey: env.TURNSTILE_SITE_KEY || "",
     turnstileSecret: env.TURNSTILE_SECRET_KEY || "",
     engineEnabled: env.BRIDGE_ENGINE_ENABLED !== "false",
@@ -70,51 +67,53 @@ async function verifyTurnstile(secret, token, ip) {
 class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
 
 export async function startService(config = readConfig()) {
-  config = { ...config, pqBridges: config.pqBridges || {} };
   const keys = await loadOrCreateKeys(config.dataDir);
   const attestors = sortAttestors(keys.attestors.map((w) => w.address));
   console.log(`[bridge] attestors ${attestors.join(", ")}`);
   console.log(`[bridge] relayer ${keys.relayer.address}`);
-  const tag = config.bridges[HEGOTA.chainId] ? `${config.bridges[HEGOTA.chainId].slice(2, 10)}-${(config.bridges[ARITHMOS.chainId] || "").slice(2, 10)}`.toLowerCase() : "";
-  const store = await new Store(config.dataDir, tag).load();
+  const configured = Boolean(config.bridges[HUB.chainId]);
+  // The chains offered: the hub and every spoke that has an address.
+  const live = CHAINS.filter((c) => config.bridges[c.chainId]);
+  const store = await new Store(config.dataDir, configured ? `hub-${config.bridges[HUB.chainId].slice(2, 10).toLowerCase()}` : "").load();
   const providers = Object.fromEntries(CHAINS.map((chain) => [chain.chainId, new JsonRpcProvider(chain.rpcUrl, chain.chainId, { staticNetwork: true, cacheTimeout: -1 })]));
-  const configured = Boolean(config.bridges[ARITHMOS.chainId] && config.bridges[HEGOTA.chainId] && config.tusd);
-  const bridge = (chainId) => new Contract(config.bridges[chainId], BRIDGE_ABI, providers[chainId]);
+  const bridge = (chainId) => new Contract(config.bridges[chainId], abiFor(chainById(chainId)), providers[chainId]);
 
   let engine = null;
   if (configured && config.engineEnabled !== false) {
-    const sides = Object.fromEntries(CHAINS.map((chain) => [chain.chainId, { chain, provider: providers[chain.chainId], bridge: config.bridges[chain.chainId] }]));
+    const sides = Object.fromEntries(live.map((chain) => [chain.chainId, { chain, provider: providers[chain.chainId], bridge: config.bridges[chain.chainId] }]));
     engine = new Engine({ sides, attestors: keys.attestors, relayer: keys.relayer, store });
     engine.start();
   } else {
-    console.log("[bridge] setup mode: set BRIDGE_ARITHMOS_ADDRESS, BRIDGE_HEGOTA_ADDRESS and BRIDGE_TUSD_ADDRESS to start");
+    console.log("[bridge] setup mode: set BRIDGE_HUB_ADDRESS (and BRIDGE_HEGOTA_ADDRESS, BRIDGE_BSC_ADDRESS for the spokes) to start");
   }
 
-  // The ERC-20 of each coin on the chain that is not its home, read once from the bridges.
+  // The ERC-20 of each coin on each chain: the reserve tokens on the hub, the bridged tokens on the spokes.
   const tokens = {};
   if (configured) {
-    for (const chain of CHAINS) {
+    for (const chain of live) {
       tokens[chain.chainId] = {};
-      for (const a of ASSETS.filter((x) => x.home !== chain.chainId)) {
-        tokens[chain.chainId][a.symbol] = await bridge(chain.chainId).tokenOf(a.id).catch(() => null);
-      }
+      for (const a of ASSETS) tokens[chain.chainId][a.symbol] = a.native && chain.hub ? null : await bridge(chain.chainId).tokenOf(a.id).catch(() => null);
     }
   }
-  const publicChain = (c) => ({ chainId: c.chainId, name: c.name, rpcUrl: c.publicRpcUrl, explorer: c.explorer, native: c.native, confirmations: c.confirmations });
-  const publicAsset = (a) => ({ id: a.id, symbol: a.symbol, name: a.name, home: a.home, claim: parseEther(a.claim).toString() });
+  const publicChain = (c) => ({ chainId: c.chainId, name: c.name, short: c.short, rpcUrl: c.publicRpcUrl, explorer: c.explorer, native: c.native, confirmations: c.confirmations, scheme: c.scheme, hub: Boolean(c.hub), pq: Boolean(c.pq) });
+  const publicAsset = (a) => ({ id: a.id, symbol: a.symbol, name: a.name, native: a.native, claim: parseEther(a.claim).toString() });
   const publicRecord = (r) => ({ ...r, ip: undefined, pq: undefined });
 
+  /** Balances and nonces of a Ledger on every chain, all under its one ML-DSA-87 address. */
   async function accountView(account) {
     const chains = {};
-    await Promise.all(CHAINS.map(async (chain) => {
+    await Promise.all(live.map(async (chain) => {
+      const who = account;
       const b = bridge(chain.chainId);
-      const [nonce, ...rest] = await Promise.all([b.accountNonce(account), ...ASSETS.flatMap((a) => [b.balanceOf(account, a.id), b.lastClaim(account, a.id)])]);
+      const reads = [b.accountNonce(who), ...ASSETS.map((a) => b.balanceOf(who, a.id))];
+      if (chain.hub) reads.push(...ASSETS.map((a) => b.lastClaim(who, a.id)));
+      const [nonce, ...rest] = await Promise.all(reads);
       const assets = {};
       ASSETS.forEach((a, i) => {
-        const last = Number(rest[i * 2 + 1]);
-        assets[a.symbol] = { balance: rest[i * 2].toString(), nextClaimAt: a.home === chain.chainId ? (last ? (last + 86_400) * 1000 : 0) : null };
+        const last = chain.hub ? Number(rest[ASSETS.length + i]) : 0;
+        assets[a.symbol] = { balance: rest[i].toString(), nextClaimAt: chain.hub ? (last ? (last + 86_400) * 1000 : 0) : null };
       });
-      chains[chain.chainId] = { nonce: nonce.toString(), assets, pending: Boolean(store.pendingFor(account, chain.chainId)) };
+      chains[chain.chainId] = { account: who, nonce: nonce.toString(), assets, pending: Boolean(store.pendingFor(who, chain.chainId)) };
     }));
     return { account, chains };
   }
@@ -122,15 +121,26 @@ export async function startService(config = readConfig()) {
   async function acceptAction(body, ip) {
     if (!configured) throw new HttpError(503, "The bridge is being set up.");
     const { publicKey, signature, action = {}, turnstileToken } = body || {};
-    if (typeof publicKey !== "string" || !isHexString(publicKey) || publicKey.length !== PUBLIC_KEY_HEX) throw new HttpError(400, "Send the ML-DSA-87 public key as hex.");
-    if (typeof signature !== "string" || !isHexString(signature) || signature.length !== SIGNATURE_HEX) throw new HttpError(400, "Send the ML-DSA-87 signature as hex.");
-    const account = accountOf(publicKey).toLowerCase();
-    const chain = chainById(action.chainId);
+    const chain = live.find((c) => c.chainId === Number(action.chainId));
     if (!chain) throw new HttpError(400, "Unknown chain.");
     const asset = ASSETS.find((a) => a.symbol === action.asset);
     if (!asset) throw new HttpError(400, "Unknown asset.");
     const kind = action.kind;
-    if (!["claim", "bridge", "transfer", "withdraw"].includes(kind)) throw new HttpError(400, "Unknown action.");
+    if (!(chain.hub ? ["claim", "bridge", "transfer", "withdraw"] : ["bridge", "transfer", "withdraw"]).includes(kind)) throw new HttpError(400, kind === "claim" ? `Coins are claimed on ${HUB.name}.` : "Unknown action.");
+    if (typeof publicKey !== "string" || !isHexString(publicKey) || publicKey.length !== PUBLIC_KEY_HEX) throw new HttpError(400, "Send the ML-DSA-87 public key as hex.");
+    const sigHex = chain.pq ? SIGNATURE_65_HEX : SIGNATURE_HEX;
+    if (typeof signature !== "string" || !isHexString(signature) || signature.length !== sigHex) throw new HttpError(400, `Send the ${chain.scheme} signature as hex.`);
+    const account = accountOf(publicKey).toLowerCase();
+    // On BNB Smart Chain the Ledger also sends its ML-DSA-65 key and an ML-DSA-87 signature linking that key to its address.
+    const { link } = body || {};
+    if (chain.pq) {
+      if (!link || typeof link.publicKey65 !== "string" || !isHexString(link.publicKey65) || link.publicKey65.length !== PUBLIC_KEY_65_HEX
+        || typeof link.signature !== "string" || !isHexString(link.signature) || link.signature.length !== SIGNATURE_HEX) throw new HttpError(400, "Send the ML-DSA-65 key and its link signature.");
+      const lh = linkHash({ chainId: chain.chainId, bridge: config.bridges[chain.chainId], account, publicKey65: link.publicKey65 });
+      if (!verifyActionHashSignature(Uint8Array.from(Buffer.from(publicKey.slice(2), "hex")), link.signature, lh)) throw new HttpError(401, "The ML-DSA-87 signature does not link this ML-DSA-65 key.");
+      const linked = await bridge(chain.chainId).keyOf(account);
+      if (linked !== ZeroHash && linked !== keccak256(link.publicKey65)) throw new HttpError(409, "This Ledger has a different ML-DSA-65 key linked on BNB Smart Chain.");
+    }
     let amount;
     try { amount = BigInt(action.amount); } catch { throw new HttpError(400, "Amount must be an integer in wei."); }
     if (amount <= 0n) throw new HttpError(400, "Amount must be more than zero.");
@@ -138,36 +148,39 @@ export async function startService(config = readConfig()) {
     const nonce = BigInt(action.nonce);
     let peerChainId = 0, peerAccount = ZeroAddress, recipient = ZeroAddress;
     if (kind === "claim") {
-      if (asset.home !== chain.chainId) throw new HttpError(400, `${asset.symbol} is claimed on ${chainById(asset.home).name}.`);
       if (amount !== parseEther(asset.claim)) throw new HttpError(400, `A claim is ${asset.claim} ${asset.symbol}.`);
     } else if (kind === "bridge") {
-      peerChainId = peerOf(chain).chainId;
+      const dest = live.find((c) => c.chainId === Number(action.peerChainId));
+      if (!dest || dest.chainId === chain.chainId) throw new HttpError(400, "Choose a destination chain.");
+      peerChainId = dest.chainId;
+      // The receiving Ledger: the same address on every chain, your own unless another Ledger is named.
       peerAccount = action.peerAccount ? String(action.peerAccount).toLowerCase() : account;
-      if (!isAddress(peerAccount) || peerAccount === ZeroAddress) throw new HttpError(400, "The receiving Ledger must be a 0x address.");
+      if (!isAddress(peerAccount) || peerAccount === ZeroAddress) throw new HttpError(400, `Enter the receiving Ledger address on ${dest.name}.`);
     } else if (kind === "transfer") {
       peerAccount = String(action.peerAccount || "").toLowerCase();
       if (!isAddress(peerAccount) || peerAccount === ZeroAddress) throw new HttpError(400, "Enter the 0x address of the Ledger to send to.");
       if (peerAccount === account) throw new HttpError(400, "That is your own Ledger.");
     } else {
-      // On its home chain the coin itself is sent; elsewhere its ERC-20 (BridgedToken) is.
       if (!isAddress(action.recipient || "")) throw new HttpError(400, "Enter the 0x wallet address to send to.");
       recipient = getAddress(action.recipient);
     }
 
     const kindCode = kind === "bridge" ? KIND.out : KIND[kind];
     const hash = actionHash({ chainId: chain.chainId, bridge: config.bridges[chain.chainId], account, nonce, kind: kindCode, asset: asset.id, amount, peerChainId, peerAccount, recipient });
-    if (!verifyActionHashSignature(Uint8Array.from(Buffer.from(publicKey.slice(2), "hex")), signature, hash)) throw new HttpError(401, "The ML-DSA-87 signature does not match this action.");
+    const valid = chain.pq
+      ? verifyActionHash65(link.publicKey65, signature, hash)
+      : verifyActionHashSignature(Uint8Array.from(Buffer.from(publicKey.slice(2), "hex")), signature, hash);
+    if (!valid) throw new HttpError(401, `The ${chain.scheme} signature does not match this action.`);
 
     if (store.hit(`ip:${ip}`, 60_000) >= LIMITS.actionsPerMinutePerIp || store.hit(`acct:${account}`, 60_000) >= LIMITS.actionsPerMinutePerAccount) throw new HttpError(429, "Too many actions. Wait a minute and try again.");
     if (store.pendingFor(account, chain.chainId)) throw new HttpError(409, `Your previous action on ${chain.name} is still being processed. Try again in a few seconds.`);
     const b = bridge(chain.chainId);
-    const onChainNonce = await b.accountNonce(account);
-    if (onChainNonce !== nonce) throw new HttpError(409, "This action was signed for an older account state. Try again.");
+    if ((await b.accountNonce(account)) !== nonce) throw new HttpError(409, "This action was signed for an older account state. Try again.");
     if (kind === "claim") {
       if (store.hit(`claim-ip:${ip}:${asset.symbol}`, DAY) >= LIMITS.claimsPerDayPerIp) throw new HttpError(429, `This network already claimed ${asset.symbol} several times today.`);
       const last = Number(await b.lastClaim(account, asset.id));
       if (last && Date.now() / 1000 < last + 86_400) throw new HttpError(429, `You already claimed ${asset.symbol} in the last 24 hours.`);
-      if (asset.homeToken !== "tUSD" && (await b.pool(asset.id)) < amount) throw new HttpError(503, `${asset.symbol} claims are paused while the pool is refilled.`);
+      if ((await b.pool(asset.id)) < amount) throw new HttpError(503, `${asset.symbol} claims are paused while the reserve is refilled.`);
       if (!(await verifyTurnstile(config.turnstileSecret, turnstileToken, ip))) throw new HttpError(403, "The security check failed. Try again.");
       store.hit(`claim-ip:${ip}:${asset.symbol}`, DAY, true);
     } else if ((await b.balanceOf(account, asset.id)) < amount) {
@@ -180,120 +193,15 @@ export async function startService(config = readConfig()) {
       id: userOpId(chain.chainId, account, nonce), kind, account, asset: asset.id, symbol: asset.symbol, amount: amount.toString(),
       nonce: nonce.toString(), chainId: chain.chainId, peerChainId: kind === "bridge" ? peerChainId : 0,
       peerAccount: kind === "bridge" || kind === "transfer" ? peerAccount : undefined, recipient: kind === "withdraw" ? recipient : undefined,
-      mldsa: "verified", state: "queued", createdAt: Date.now(),
+      via: kind === "bridge" && !chain.hub && !chainById(peerChainId).hub ? HUB.chainId : undefined,
+      // On BNB Smart Chain the signature itself goes on-chain; elsewhere the attestors checked it here.
+      mldsa: chain.pq ? "ML-DSA-65, verified on-chain by BNB Smart Chain" : "ML-DSA-87, verified by the attestors",
+      pq: chain.pq ? { publicKey: link.publicKey65, signature, linkSignature: link.signature } : undefined,
+      state: "queued", createdAt: Date.now(),
     };
     if (store.get(record.id)) throw new HttpError(409, "This action was already sent.");
     store.put(record);
     await store.save();
-    return record;
-  }
-
-  /* ---------- post-quantum lane: tARITHM between Arithmos Testnet and BNB Smart Chain testnet ---------- */
-  // On BSC testnet a Ledger's ML-DSA-65 signature is verified by the contract itself (BEP-736 precompile);
-  // this service only relays it and pays the gas. Arrivals from Arithmos are confirmed by 2 of 3 attestors.
-  const pqConfigured = Boolean(config.pqBridges[PQ_LANE.home.chainId] && config.pqBridges[PQ_LANE.remote.chainId]);
-  const pqProviders = {
-    [PQ_LANE.home.chainId]: providers[PQ_LANE.home.chainId],
-    [PQ_LANE.remote.chainId]: new JsonRpcProvider(PQ_LANE.remote.rpcUrl, PQ_LANE.remote.chainId, { staticNetwork: true, cacheTimeout: -1 }),
-  };
-  const pqBridge = (chainId) => new Contract(config.pqBridges[chainId], Number(chainId) === PQ_LANE.remote.chainId ? PQ_BRIDGE_ABI : BRIDGE_ABI, pqProviders[chainId]);
-  let pqStore = null, pqEngine = null, pqToken = null;
-  if (pqConfigured) {
-    const pqTag = `pq-${config.pqBridges[PQ_LANE.remote.chainId].slice(2, 10)}-${config.pqBridges[PQ_LANE.home.chainId].slice(2, 10)}`.toLowerCase();
-    pqStore = await new Store(config.dataDir, pqTag).load();
-    pqToken = await pqBridge(PQ_LANE.remote.chainId).token().catch(() => null);
-    if (config.engineEnabled !== false) {
-      const sides = Object.fromEntries(PQ_CHAINS.map((chain) => [chain.chainId, { chain, provider: pqProviders[chain.chainId], bridge: config.pqBridges[chain.chainId] }]));
-      pqEngine = new Engine({ sides, attestors: keys.attestors, relayer: keys.relayer, store: pqStore, log: (line) => console.log(line.replace("[bridge]", "[bridge:pq]")) });
-      pqEngine.start();
-    }
-  }
-
-  async function pqAccountView(home, remote) {
-    const chains = {};
-    const a = PQ_ASSETS[0];
-    if (home) {
-      const b = pqBridge(PQ_LANE.home.chainId);
-      const [nonce, bal, last] = await Promise.all([b.accountNonce(home), b.balanceOf(home, a.id), b.lastClaim(home, a.id)]);
-      chains[PQ_LANE.home.chainId] = { account: home, nonce: nonce.toString(), assets: { [a.symbol]: { balance: bal.toString(), nextClaimAt: Number(last) ? (Number(last) + 86_400) * 1000 : 0 } }, pending: Boolean(pqStore.pendingFor(home, PQ_LANE.home.chainId)) };
-    }
-    if (remote) {
-      const b = pqBridge(PQ_LANE.remote.chainId);
-      const [nonce, bal] = await Promise.all([b.accountNonce(remote), b.balanceOf(remote, a.id)]);
-      chains[PQ_LANE.remote.chainId] = { account: remote, nonce: nonce.toString(), assets: { [a.symbol]: { balance: bal.toString(), nextClaimAt: null } }, pending: Boolean(pqStore.pendingFor(remote, PQ_LANE.remote.chainId)) };
-    }
-    return { chains };
-  }
-
-  async function acceptPqAction(body, ip) {
-    if (!pqConfigured) throw new HttpError(503, "The BNB Smart Chain testnet lane is being set up.");
-    const { publicKey, signature, action = {}, turnstileToken } = body || {};
-    const chain = PQ_CHAINS.find((c) => c.chainId === Number(action.chainId));
-    if (!chain) throw new HttpError(400, "Unknown chain.");
-    const onBsc = chain.chainId === PQ_LANE.remote.chainId;
-    const asset = PQ_ASSETS.find((a) => a.symbol === action.asset);
-    if (!asset) throw new HttpError(400, `Only ${PQ_LANE.symbols.join(", ")} moves on this lane.`);
-    const kind = action.kind;
-    if (!(onBsc ? ["bridge", "transfer", "withdraw"] : ["claim", "bridge", "transfer", "withdraw"]).includes(kind)) throw new HttpError(400, "Unknown action.");
-    const [pkHex, sigHex, scheme] = onBsc ? [PUBLIC_KEY_65_HEX, SIGNATURE_65_HEX, "ML-DSA-65"] : [PUBLIC_KEY_HEX, SIGNATURE_HEX, "ML-DSA-87"];
-    if (typeof publicKey !== "string" || !isHexString(publicKey) || publicKey.length !== pkHex) throw new HttpError(400, `Send the ${scheme} public key as hex.`);
-    if (typeof signature !== "string" || !isHexString(signature) || signature.length !== sigHex) throw new HttpError(400, `Send the ${scheme} signature as hex.`);
-    const account = (onBsc ? account65Of(publicKey) : accountOf(publicKey)).toLowerCase();
-    let amount;
-    try { amount = BigInt(action.amount); } catch { throw new HttpError(400, "Amount must be an integer in wei."); }
-    if (amount <= 0n) throw new HttpError(400, "Amount must be more than zero.");
-    if (!/^\d+$/.test(String(action.nonce))) throw new HttpError(400, "Nonce is missing.");
-    const nonce = BigInt(action.nonce);
-    let peerChainId = 0, peerAccount = ZeroAddress, recipient = ZeroAddress;
-    if (kind === "claim") {
-      if (amount !== parseEther(asset.claim)) throw new HttpError(400, `A claim is ${asset.claim} ${asset.symbol}.`);
-    } else if (kind === "bridge" || kind === "transfer") {
-      // A bridge names the receiving Ledger on the other chain: its ML-DSA-65 Ledger on BSC, or its ML-DSA-87 Ledger on Arithmos.
-      peerChainId = kind === "bridge" ? (onBsc ? PQ_LANE.home.chainId : PQ_LANE.remote.chainId) : 0;
-      peerAccount = String(action.peerAccount || "").toLowerCase();
-      if (!isAddress(peerAccount) || peerAccount === ZeroAddress) throw new HttpError(400, kind === "bridge" ? "Enter the receiving Ledger address on the other chain." : "Enter the 0x address of the Ledger to send to.");
-      if (kind === "transfer" && peerAccount === account) throw new HttpError(400, "That is your own Ledger.");
-    } else {
-      if (!isAddress(action.recipient || "")) throw new HttpError(400, "Enter the 0x wallet address to send to.");
-      recipient = getAddress(action.recipient);
-    }
-
-    const kindCode = kind === "bridge" ? KIND.out : KIND[kind];
-    const hash = actionHash({ chainId: chain.chainId, bridge: config.pqBridges[chain.chainId], account, nonce, kind: kindCode, asset: asset.id, amount, peerChainId, peerAccount, recipient });
-    const valid = onBsc
-      ? verifyActionHash65(publicKey, signature, hash)
-      : verifyActionHashSignature(Uint8Array.from(Buffer.from(publicKey.slice(2), "hex")), signature, hash);
-    if (!valid) throw new HttpError(401, `The ${scheme} signature does not match this action.`);
-
-    if (pqStore.hit(`ip:${ip}`, 60_000) >= LIMITS.actionsPerMinutePerIp || pqStore.hit(`acct:${account}`, 60_000) >= LIMITS.actionsPerMinutePerAccount) throw new HttpError(429, "Too many actions. Wait a minute and try again.");
-    if (pqStore.pendingFor(account, chain.chainId)) throw new HttpError(409, `Your previous action on ${chain.name} is still being processed. Try again in a few seconds.`);
-    const b = pqBridge(chain.chainId);
-    if ((await b.accountNonce(account)) !== nonce) throw new HttpError(409, "This action was signed for an older account state. Try again.");
-    if (kind === "claim") {
-      if (pqStore.hit(`claim-ip:${ip}:${asset.symbol}`, DAY) >= LIMITS.claimsPerDayPerIp) throw new HttpError(429, `This network already claimed ${asset.symbol} several times today.`);
-      const last = Number(await b.lastClaim(account, asset.id));
-      if (last && Date.now() / 1000 < last + 86_400) throw new HttpError(429, `You already claimed ${asset.symbol} in the last 24 hours.`);
-      if ((await b.pool(asset.id)) < amount) throw new HttpError(503, `${asset.symbol} claims are paused while the pool is refilled.`);
-      if (!(await verifyTurnstile(config.turnstileSecret, turnstileToken, ip))) throw new HttpError(403, "The security check failed. Try again.");
-      pqStore.hit(`claim-ip:${ip}:${asset.symbol}`, DAY, true);
-    } else if ((await b.balanceOf(account, asset.id)) < amount) {
-      throw new HttpError(400, `Not enough ${asset.symbol} on ${chain.name}.`);
-    }
-    pqStore.hit(`ip:${ip}`, 60_000, true);
-    pqStore.hit(`acct:${account}`, 60_000, true);
-
-    const record = {
-      id: userOpId(chain.chainId, account, nonce), kind, account, asset: asset.id, symbol: asset.symbol, amount: amount.toString(),
-      nonce: nonce.toString(), chainId: chain.chainId, peerChainId: kind === "bridge" ? peerChainId : 0,
-      peerAccount: kind === "bridge" || kind === "transfer" ? peerAccount : undefined, recipient: kind === "withdraw" ? recipient : undefined,
-      // On BSC the signature itself goes on-chain; on Arithmos the attestors checked it here.
-      mldsa: onBsc ? "ML-DSA-65, verified on-chain by BNB Smart Chain" : "ML-DSA-87, verified by the attestors",
-      pq: onBsc ? { publicKey, signature } : undefined,
-      state: "queued", createdAt: Date.now(),
-    };
-    if (pqStore.get(record.id)) throw new HttpError(409, "This action was already sent.");
-    pqStore.put(record);
-    await pqStore.save();
     return record;
   }
 
@@ -304,51 +212,30 @@ export async function startService(config = readConfig()) {
         const record = await acceptAction(await readJson(req), clientIp(req));
         return send(res, 202, { action: publicRecord(record) });
       }
-      if (url.pathname === "/api/pq/action" && req.method === "POST") {
-        const record = await acceptPqAction(await readJson(req, 40_000), clientIp(req));
-        return send(res, 202, { action: publicRecord(record) });
-      }
       if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, { error: "Method not allowed." });
-      if (url.pathname === "/api/pq/config") {
-        return send(res, 200, {
-          configured: pqConfigured, chains: PQ_CHAINS.map(publicChain), bridges: config.pqBridges, token: pqToken,
-          verifier: PQ_LANE.remote.mlDsa65Verifier, assets: PQ_ASSETS.map(publicAsset), kinds: KIND, turnstileSiteKey: config.turnstileSiteKey,
-        });
-      }
-      if (url.pathname === "/api/pq/account") {
-        if (!pqConfigured) return send(res, 503, { error: "The BNB Smart Chain testnet lane is being set up." });
-        const home = String(url.searchParams.get("arithmos") || "").toLowerCase(), remote = String(url.searchParams.get("bsc") || "").toLowerCase();
-        if ((home && !isAddress(home)) || (remote && !isAddress(remote)) || (!home && !remote)) return send(res, 400, { error: "Pass arithmos=<Ledger address> and/or bsc=<Ledger address>." });
-        return send(res, 200, await pqAccountView(home || null, remote || null));
-      }
-      if (url.pathname === "/api/pq/actions") {
-        if (!pqConfigured) return send(res, 503, { error: "The BNB Smart Chain testnet lane is being set up." });
-        const id = url.searchParams.get("id"), account = url.searchParams.get("account");
-        if (id && isHexString(id, 32)) { const r = pqStore.get(id.toLowerCase()) || pqStore.get(id); return send(res, r ? 200 : 404, r ? { action: publicRecord(r) } : { error: "Not found." }); }
-        if (account && isAddress(account)) return send(res, 200, { actions: pqStore.byAccount(account).map(publicRecord) });
-        return send(res, 400, { error: "Pass id=<action ID> or account=<Ledger address>." });
-      }
       if (url.pathname === "/healthz") return send(res, 200, { status: "ok" });
       if (url.pathname === "/api/config") {
-        return send(res, 200, { configured, chains: CHAINS.map(publicChain), bridges: config.bridges, tusd: config.tusd, tokens, assets: ASSETS.map(publicAsset), kinds: KIND, turnstileSiteKey: config.turnstileSiteKey });
+        return send(res, 200, {
+          configured, hub: HUB.chainId, chains: live.map(publicChain), bridges: config.bridges, tokens, assets: ASSETS.map(publicAsset), kinds: KIND,
+          verifier: BSC_TESTNET.mlDsa65Verifier, turnstileSiteKey: config.turnstileSiteKey,
+        });
       }
       if (url.pathname === "/api/status") {
-        const gas = {}, pools = {};
-        await Promise.all(CHAINS.map(async (chain) => {
+        const gas = {}, pools = {}, locked = {};
+        await Promise.all(live.map(async (chain) => {
           gas[chain.chainId] = await providers[chain.chainId].getBalance(keys.relayer.address).then(formatEther).catch(() => null);
-          if (configured) {
-            pools[chain.chainId] = {};
-            for (const a of ASSETS.filter((x) => x.home === chain.chainId && x.homeToken !== "tUSD")) {
-              pools[chain.chainId][a.symbol] = await bridge(chain.chainId).pool(a.id).then(formatEther).catch(() => null);
+        }));
+        if (configured) {
+          const hub = bridge(HUB.chainId);
+          for (const a of ASSETS) {
+            pools[a.symbol] = await hub.pool(a.id).then(formatEther).catch(() => null);
+            for (const c of live.filter((x) => !x.hub)) {
+              locked[c.chainId] = locked[c.chainId] || {};
+              locked[c.chainId][a.symbol] = await hub.lockedFor(c.chainId, a.id).then(formatEther).catch(() => null);
             }
           }
-        }));
-        const pq = pqConfigured ? {
-          running: Boolean(pqEngine?.running), open: pqStore.open().length, lastTick: pqEngine?.lastTick ?? null, lastError: pqEngine?.lastError ?? null,
-          relayerGas: await pqProviders[PQ_LANE.remote.chainId].getBalance(keys.relayer.address).then(formatEther).catch(() => null),
-          pool: await pqBridge(PQ_LANE.home.chainId).pool(PQ_ASSETS[0].id).then(formatEther).catch(() => null),
-        } : { configured: false };
-        return send(res, 200, { configured, running: Boolean(engine?.running), attestors, relayer: keys.relayer.address, relayerGas: gas, pools, open: store.open().length, lastTick: engine?.lastTick ?? null, lastError: engine?.lastError ?? null, pq });
+        }
+        return send(res, 200, { configured, running: Boolean(engine?.running), attestors, relayer: keys.relayer.address, relayerGas: gas, reserves: pools, lockedForSpokes: locked, open: store.open().length, lastTick: engine?.lastTick ?? null, lastError: engine?.lastError ?? null });
       }
       if (url.pathname === "/api/account") {
         const id = String(url.searchParams.get("id") || "").toLowerCase();
@@ -362,7 +249,7 @@ export async function startService(config = readConfig()) {
         if (!isAddress(id)) return send(res, 400, { error: "Pass id=<Ledger address>." });
         if (!configured) return send(res, 503, { error: "The bridge is being set up." });
         if (store.all().some((r) => r.account === id)) return send(res, 200, { address: id, known: true });
-        const view = await accountView(id);
+        const view = await accountView(id, id);
         const known = Object.values(view.chains).some((c) => c.nonce !== "0" || Object.values(c.assets).some((x) => x.balance !== "0"));
         return send(res, 200, { address: id, known });
       }
@@ -378,7 +265,8 @@ export async function startService(config = readConfig()) {
         return send(res, 400, { error: "Pass id=<action ID> or account=<Ledger address>." });
       }
       if (url.pathname === "/vendor/ethers.umd.min.js") return send(res, 200, await readFile(ethersBundle), TYPES[".js"]);
-      const file = url.pathname === "/" ? "index.html" : url.pathname === "/bridges" ? "bridges.html" : url.pathname === "/bsc" ? "bsc.html" : url.pathname.slice(1);
+      if (url.pathname === "/bsc") { res.writeHead(301, { location: "/" }); return res.end(); }
+      const file = url.pathname === "/" ? "index.html" : url.pathname === "/bridges" ? "bridges.html" : url.pathname.slice(1);
       if (!/^[a-z0-9-]+\.(html|js|css|svg|png|ico|woff2)$/.test(file)) return send(res, 404, "Not found", "text/plain; charset=utf-8");
       return send(res, 200, await readFile(path.join(webDir, file)), TYPES[path.extname(file)]);
     } catch (error) {
@@ -390,7 +278,7 @@ export async function startService(config = readConfig()) {
   });
   await new Promise((resolve) => server.listen(config.port, config.host, resolve));
   console.log(`[bridge] listening on ${config.host}:${config.port}`);
-  return { server, engine, pqEngine, keys, store, pqStore, close: () => { engine?.stop(); pqEngine?.stop(); server.close(); } };
+  return { server, engine, keys, store, close: () => { engine?.stop(); server.close(); } };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

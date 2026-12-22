@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import solc from "solc";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const files = ["TestnetLedgerBridge.sol", "PqLedgerBridge.sol", "BridgedToken.sol", "TestUSD.sol"];
+const files = ["TestnetLedgerHub.sol", "TestnetLedgerSpoke.sol", "PqLedgerSpoke.sol", "BridgedToken.sol", "ReserveToken.sol"];
 const input = {
   language: "Solidity",
   sources: Object.fromEntries(files.map((file) => [`contracts/${file}`, { content: readFileSync(path.join(root, "contracts", file), "utf8") }])),

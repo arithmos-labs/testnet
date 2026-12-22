@@ -6,7 +6,7 @@
     "build": "node scripts/compile.mjs && node scripts/build-web.mjs",
     "test": "node --test --test-timeout=180000 test/*.test.mjs",
     "start": "node service/server.mjs",
-    "deploy": "node scripts/deploy.mjs"
+    "deploy": "node scripts/deploy-hub.mjs"
   },
   "dependencies": {
     "@noble/hashes": "2.5.0",
