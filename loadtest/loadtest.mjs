@@ -125,21 +125,26 @@ async function fund(cfg) {
   const list = senders(cfg);
   const amount = parseEther(cfg.fundEach);
   const bal = BigInt(await rpc("eth_getBalance", [funding.address, "latest"], cfg));
-  console.log(`Funding ${funding.address} has ${formatEther(bal)}; sending ${cfg.fundEach} to each of ${list.length} senders.`);
-  let nonce = Number(BigInt(await rpc("eth_getTransactionCount", [funding.address, "pending"], cfg)));
-  const f = await fees(cfg);
-  const raws = [];
-  for (const s of list) {
-    raws.push(await funding.signTransaction({ type: 2, chainId: cfg.chainId, nonce: nonce++, to: s.address, value: amount, gasLimit: TRANSFER_GAS, ...f }));
+  console.log(`Funding ${funding.address} has ${formatEther(bal)}; topping up ${list.length} senders to ${cfg.fundEach} each.`);
+  const balances = (await rpcBatch(list.map((s) => ["eth_getBalance", [s.address, "latest"]]), cfg)).map((r) => BigInt(r.result ?? "0x0"));
+  const todo = list.filter((_, i) => balances[i] < amount / 2n);
+  // Nodes hold at most a couple of hundred queued transactions per sender, so fund in chunks and wait for each.
+  const CHUNK = 100;
+  for (let i = 0; i < todo.length; i += CHUNK) {
+    const chunk = todo.slice(i, i + CHUNK);
+    let nonce = Number(BigInt(await rpc("eth_getTransactionCount", [funding.address, "pending"], cfg)));
+    const f = await fees(cfg);
+    const raws = [];
+    for (const s of chunk) raws.push(await funding.signTransaction({ type: 2, chainId: cfg.chainId, nonce: nonce++, to: s.address, value: amount, gasLimit: TRANSFER_GAS, ...f }));
+    const r = await sendRaw(raws, cfg);
+    console.log(`  funding ${i + 1}–${i + chunk.length}: accepted ${r.accepted}, rejected ${r.rejected}`, r.rejected ? Object.fromEntries(r.errors) : "");
+    for (let k = 0; ; k++) {
+      if (Number(BigInt(await rpc("eth_getTransactionCount", [funding.address, "latest"], cfg))) >= nonce) break;
+      if (k > 60) throw new Error("Funding did not confirm within 2 minutes.");
+      await sleep(2000);
+    }
   }
-  const r = await sendRaw(raws, cfg);
-  console.log(`Funding transactions accepted ${r.accepted}, rejected ${r.rejected}`, r.rejected ? Object.fromEntries(r.errors) : "");
-  const target = list.at(-1).address;
-  for (let i = 0; i < 60; i++) {
-    if (BigInt(await rpc("eth_getBalance", [target, "latest"], cfg)) >= amount) { console.log("Senders funded."); return; }
-    await sleep(2000);
-  }
-  throw new Error("Funding did not confirm within 2 minutes.");
+  console.log("Senders funded.");
 }
 
 // Sum of transactions per block between two block numbers, with timestamps.
@@ -218,15 +223,19 @@ async function run(cfg) {
 async function auto(cfg) {
   await init(cfg);
   const funding = loadFunding(cfg);
-  const need = parseEther(cfg.fundEach) * BigInt(cfg.senders);
-  console.log(`Waiting for at least ${formatEther(need)} on ${funding.address}…`);
+  const amount = parseEther(cfg.fundEach);
   for (;;) {
-    try { if (BigInt(await rpc("eth_getBalance", [funding.address, "latest"], cfg)) >= need) break; }
-    catch (e) { console.log(`RPC not reachable yet (${e.message}); retrying.`); }
+    try {
+      const list = senders(cfg);
+      const bals = (await rpcBatch(list.map((s) => ["eth_getBalance", [s.address, "latest"]]), cfg)).map((r) => BigInt(r.result ?? "0x0"));
+      const need = amount * BigInt(bals.filter((b) => b < amount / 2n).length);
+      const have = BigInt(await rpc("eth_getBalance", [funding.address, "latest"], cfg));
+      if (have >= need) break;
+      console.log(`Waiting for ${formatEther(need - have)} more on ${funding.address}…`);
+    } catch (e) { console.log(`RPC not reachable yet (${e.message}); retrying.`); }
     await sleep(10000);
   }
-  const last = senders(cfg).at(-1).address;
-  if (BigInt(await rpc("eth_getBalance", [last, "latest"], cfg)) < parseEther(cfg.fundEach) / 2n) await fund(cfg);
+  await fund(cfg);
   await run(cfg);
   console.log("Done. Idling; read the results above or in results.json.");
   while (true) await sleep(3600_000);
