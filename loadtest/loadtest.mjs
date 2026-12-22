@@ -34,8 +34,15 @@ export async function rpcBatch(calls, cfg = CONFIG) {
   const headers = { "content-type": "application/json" };
   if (cfg.origin) headers.origin = cfg.origin;
   for (let attempt = 0; ; attempt++) {
-    const res = await fetch(cfg.rpcUrl, { method: "POST", headers, body: JSON.stringify(body.length === 1 ? body[0] : body) });
-    if (res.status === 429 && attempt < 5) { await sleep(250 * (attempt + 1)); continue; }
+    let res;
+    try {
+      res = await fetch(cfg.rpcUrl, { method: "POST", headers, body: JSON.stringify(body.length === 1 ? body[0] : body) });
+    } catch (e) {
+      // The node may be restarting; retry for about a minute before giving up.
+      if (attempt < 20) { await sleep(3000); continue; }
+      throw e;
+    }
+    if ((res.status === 429 || res.status >= 500) && attempt < 20) { await sleep(Math.min(3000, 250 * (attempt + 1))); continue; }
     if (!res.ok) throw new Error(`RPC HTTP ${res.status}`);
     const json = await res.json();
     const list = Array.isArray(json) ? json : [json];
@@ -213,7 +220,11 @@ async function auto(cfg) {
   const funding = loadFunding(cfg);
   const need = parseEther(cfg.fundEach) * BigInt(cfg.senders);
   console.log(`Waiting for at least ${formatEther(need)} on ${funding.address}…`);
-  while (BigInt(await rpc("eth_getBalance", [funding.address, "latest"], cfg)) < need) await sleep(10000);
+  for (;;) {
+    try { if (BigInt(await rpc("eth_getBalance", [funding.address, "latest"], cfg)) >= need) break; }
+    catch (e) { console.log(`RPC not reachable yet (${e.message}); retrying.`); }
+    await sleep(10000);
+  }
   const last = senders(cfg).at(-1).address;
   if (BigInt(await rpc("eth_getBalance", [last, "latest"], cfg)) < parseEther(cfg.fundEach) / 2n) await fund(cfg);
   await run(cfg);
