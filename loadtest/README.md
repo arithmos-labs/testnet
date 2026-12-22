@@ -36,7 +36,7 @@ RATES=100,200,400,700 node loadtest.mjs run
 | `RPC_ORIGIN` | empty | `Origin` header to send |
 | `SENDERS` | `200` | sender accounts |
 | `FUND_EACH` | `0.05` | test coins per sender |
-| `RATES` | `50,100,200,400,700` | transfers per second, one step each |
+| `RATES` | `50,100,200,400,700` | transfers per second, one step each; `rate:seconds` sets a step's own length, e.g. `350:600,700:120` |
 | `STEP_SECONDS` | `60` | length of each step |
 | `BATCH_SIZE` / `CONCURRENCY` | `20` / `16` | JSON-RPC batch size and parallel requests |
 | `BLOCK_PERIOD` | `2` | block period used to credit busy blocks |

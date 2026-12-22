@@ -17,7 +17,8 @@ export const CONFIG = {
   chainId: BigInt(process.env.CHAIN_ID ?? "7777001"),
   dataDir: process.env.DATA_DIR ?? join(import.meta.dirname, "data"),
   senders: Number(process.env.SENDERS ?? "200"),
-  rates: (process.env.RATES ?? "50,100,200,400,700").split(",").map(Number),
+  // Each step is "rate" or "rate:seconds"; steps without seconds use STEP_SECONDS.
+  rates: (process.env.RATES ?? "50,100,200,400,700").split(",").map((x) => x.trim()),
   stepSeconds: Number(process.env.STEP_SECONDS ?? "60"),
   batchSize: Number(process.env.BATCH_SIZE ?? "20"),
   concurrency: Number(process.env.CONCURRENCY ?? "16"),
@@ -97,6 +98,12 @@ async function sendRaw(raws, cfg) {
   return { accepted, rejected, errors };
 }
 
+export function parseStep(step, defaultSeconds) {
+  const [rate, seconds] = String(step).split(":").map(Number);
+  if (!(rate > 0) || (seconds !== undefined && !(seconds > 0))) throw new Error(`Bad step "${step}": use rate or rate:seconds`);
+  return [rate, seconds ?? defaultSeconds];
+}
+
 // ---------- commands ----------
 async function init(cfg) {
   mkdirSync(cfg.dataDir, { recursive: true });
@@ -157,10 +164,11 @@ async function run(cfg) {
   const list = senders(cfg);
   const nonces = (await rpcBatch(list.map((s) => ["eth_getTransactionCount", [s.address, "pending"]]), cfg)).map((r) => Number(BigInt(r.result)));
   const results = [];
-  for (const rate of cfg.rates) {
+  for (const step of cfg.rates) {
+    const [rate, stepSeconds] = parseStep(step, cfg.stepSeconds);
     const f = await fees(cfg);
-    const total = rate * cfg.stepSeconds;
-    console.log(`\nRate ${rate}/s for ${cfg.stepSeconds}s: signing ${total} transfers…`);
+    const total = rate * stepSeconds;
+    console.log(`\nRate ${rate}/s for ${stepSeconds}s: signing ${total} transfers…`);
     const raws = [];
     for (let i = 0; i < total; i++) {
       const k = i % list.length;
@@ -168,7 +176,7 @@ async function run(cfg) {
     }
     const startBlock = Number(BigInt(await rpc("eth_blockNumber", [], cfg)));
     const t0 = Date.now(); let accepted = 0, rejected = 0; const errors = new Map();
-    for (let s = 0; s < cfg.stepSeconds; s++) {
+    for (let s = 0; s < stepSeconds; s++) {
       const slice = raws.slice(s * rate, (s + 1) * rate);
       const r = await sendRaw(slice, cfg);
       accepted += r.accepted; rejected += r.rejected; for (const [m, c] of r.errors) errors.set(m, (errors.get(m) ?? 0) + c);
@@ -185,7 +193,7 @@ async function run(cfg) {
     const blocks = await blockRange(startBlock, endBlock, cfg);
     const sum = summarize(blocks);
     const included = blocks.reduce((s, b) => s + b.txs, 0);
-    const row = { rate, sent: total, accepted, rejected, sendRate: accepted / sendSeconds, included, ...sum, startBlock, endBlock,
+    const row = { rate, seconds: stepSeconds, sent: total, accepted, rejected, sendRate: accepted / sendSeconds, included, ...sum, startBlock, endBlock,
       errors: Object.fromEntries(errors), extraDataBytes: blocks.at(-1)?.extraDataBytes };
     results.push(row);
     console.log(`  accepted ${accepted}/${total} (sent at ${row.sendRate.toFixed(1)}/s), included ${included}, sustained ${row.tps.toFixed(1)} TPS, ` +

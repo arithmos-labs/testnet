@@ -22,3 +22,10 @@ test("sender keys are derived deterministically and differ per index", () => {
   assert.equal(senderKey(funding, 0), senderKey(funding, 0));
   assert.notEqual(senderKey(funding, 0), senderKey(funding, 1));
 });
+
+test("steps take an optional duration", async () => {
+  const { parseStep } = await import("./loadtest.mjs");
+  assert.deepEqual(parseStep("350:600", 60), [350, 600]);
+  assert.deepEqual(parseStep("700", 60), [700, 60]);
+  assert.throws(() => parseStep("fast", 60));
+});
