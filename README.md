@@ -146,7 +146,7 @@ The first deployment of the same day (bridges `0xFBCcF62354B083f63B6eEBf737C8d4e
 
 Status: the code and tests are here; the contracts are not deployed yet. Their addresses will be listed in this section once they are live.
 
-`/bsc` moves tARITHM between Arithmos Testnet (7777001) and BNB Smart Chain Testnet (Chapel, 97). Since BNB Chain's Hooke hard fork, BNB Smart Chain Testnet verifies ML-DSA-65 (NIST FIPS 204) signatures natively (BEP-736), so on that chain a Ledger's actions are checked by the contract itself.
+`/bsc` moves tARITHM between Arithmos Testnet (7777001) and BNB Smart Chain Testnet (Chapel, 97). A Ledger can claim 20 tARITHM on Arithmos once every 24 hours on this lane (the Hegotá lane's claim stays 100). Since BNB Chain's Hooke hard fork, BNB Smart Chain Testnet verifies ML-DSA-65 (NIST FIPS 204) signatures natively (BEP-736), so on that chain a Ledger's actions are checked by the contract itself.
 
 **What is verified where.**
 
@@ -169,7 +169,7 @@ No attestor, relayer or other key can authorize a Ledger's action on BNB Smart C
 Deployment, in order:
 
 1. Fund the deployer with tBNB from the BNB Smart Chain Testnet faucet; it also needs tARITHM for the claim pool.
-2. `node scripts/deploy-pq.mjs plan`, then `node scripts/deploy-pq.mjs deploy`. It checks the precompile, deploys `PqLedgerBridge` on BNB Smart Chain Testnet and the lane bridge on Arithmos, fills the tARITHM pool (100,000, `BRIDGE_PQ_POOL_TARITHM`), gives the relayer 0.3 tBNB (`BRIDGE_RELAYER_TBNB`) and prints the variables for the service. Progress is kept in `deployment-pq.json`.
+2. `node scripts/deploy-pq.mjs plan`, then `node scripts/deploy-pq.mjs deploy`. It checks the precompile, deploys `PqLedgerBridge` on BNB Smart Chain Testnet and the lane bridge on Arithmos, fills the tARITHM pool (5,000, `BRIDGE_PQ_POOL_TARITHM`; refill it any time with `fundPool`), gives the relayer 0.1 tBNB (`BRIDGE_RELAYER_TBNB`) and prints the variables for the service. Progress is kept in `deployment-pq.json`.
 3. Set the two variables on the service.
 
 Tests: `test/pq.test.mjs` (contract) and `test/pq-service.test.mjs` (end to end). Local chains have no BEP-736 precompile, so `0x71` holds a stand-in that accepts only inputs a real ML-DSA-65 verifier (`@noble/post-quantum`) accepted.

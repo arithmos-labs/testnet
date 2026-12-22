@@ -48,7 +48,7 @@ export const BSC_TESTNET = {
 // The post-quantum lane: tARITHM between Arithmos Testnet and BNB Smart Chain testnet. It has its own bridge
 // contract on Arithmos (a TestnetLedgerBridge whose peer is BNB Smart Chain testnet), separate from the
 // Hegotá lane, so the contracts already deployed for Hegotá stay as they are.
-export const PQ_LANE = { home: ARITHMOS, remote: BSC_TESTNET, symbols: ["tARITHM"] };
+export const PQ_LANE = { home: ARITHMOS, remote: BSC_TESTNET, symbols: ["tARITHM"], claims: { tARITHM: "20" } };
 export const chainById = (chainId) => CHAINS.find((chain) => chain.chainId === Number(chainId));
 export const peerOf = (chain) => (chain.chainId === ARITHMOS.chainId ? HEGOTA : ARITHMOS);
 
@@ -78,3 +78,6 @@ export const OP_TYPES = {
   ],
 };
 export const eip712Domain = (chainId, bridge) => ({ name: "Arithmos Testnet Ledger Bridge", version: "1", chainId, verifyingContract: bridge });
+
+// The lane's assets, with its own claim amounts (a tARITHM claim on this lane is 20, not the Hegotá lane's 100).
+export const PQ_ASSETS = ASSETS.filter((a) => PQ_LANE.symbols.includes(a.symbol)).map((a) => ({ ...a, claim: PQ_LANE.claims[a.symbol] ?? a.claim }));

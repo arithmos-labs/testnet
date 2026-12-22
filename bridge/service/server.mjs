@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { Contract, JsonRpcProvider, ZeroAddress, formatEther, getAddress, isAddress, isHexString, parseEther } from "ethers";
-import { ARITHMOS, HEGOTA, ASSETS, BSC_TESTNET, CHAINS, KIND, PQ_LANE, chainById, peerOf } from "../config.mjs";
+import { ARITHMOS, HEGOTA, ASSETS, BSC_TESTNET, CHAINS, KIND, PQ_ASSETS, PQ_LANE, chainById, peerOf } from "../config.mjs";
 import { BRIDGE_ABI, PQ_BRIDGE_ABI, accountOf, actionHash, sortAttestors, userOpId } from "../lib.mjs";
 import { verifyActionHashSignature } from "../lib-ml-dsa-credential.mjs";
 import { account65Of, verifyActionHash65 } from "../lib-ml-dsa-65.mjs";
@@ -28,7 +28,6 @@ const SIGNATURE_HEX = 2 + 4627 * 2;
 const PUBLIC_KEY_65_HEX = 2 + 1952 * 2;
 const SIGNATURE_65_HEX = 2 + 3309 * 2;
 const PQ_CHAINS = [PQ_LANE.home, PQ_LANE.remote];
-const PQ_ASSETS = ASSETS.filter((a) => PQ_LANE.symbols.includes(a.symbol));
 
 export function readConfig(env = process.env) {
   const address = (name) => (env[name] && isAddress(env[name]) ? getAddress(env[name]) : null);

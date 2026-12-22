@@ -24,8 +24,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const manifestFile = path.resolve(here, "..", "deployment-pq.json");
 const SERVICE = process.env.BRIDGE_SERVICE_URL || "https://testnet-bridge.arithmos.fun";
 const KEY_FILE = process.env.BRIDGE_DEPLOYER_KEY_FILE || path.join(os.homedir(), "arithmos-keys", "hegota-testnet-deployer.json");
-const RELAYER_TBNB = parseEther(process.env.BRIDGE_RELAYER_TBNB || "0.3");
-const POOL_TARITHM = parseEther(process.env.BRIDGE_PQ_POOL_TARITHM || "100000");
+const RELAYER_TBNB = parseEther(process.env.BRIDGE_RELAYER_TBNB || "0.1");
+const POOL_TARITHM = parseEther(process.env.BRIDGE_PQ_POOL_TARITHM || "5000");
 const TARITHM = ASSETS.find((a) => a.symbol === "tARITHM").id;
 
 function findKey(value) {

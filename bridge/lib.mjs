@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { AbiCoder, Contract, ContractFactory, ZeroAddress, ZeroHash, getAddress, keccak256, parseEther, toUtf8Bytes } from "ethers";
-import { ASSETS, ARITHMOS, HEGOTA, OP_TYPES, PQ_LANE, eip712Domain } from "./config.mjs";
+import { ASSETS, ARITHMOS, HEGOTA, OP_TYPES, PQ_ASSETS, PQ_LANE, eip712Domain } from "./config.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const ARTIFACTS = JSON.parse(readFileSync(path.join(here, "artifacts", "contracts.json"), "utf8")).contracts;
@@ -33,7 +33,7 @@ export function bridgeArgs(chainId, attestors, tusd) {
 
 /** Constructor arguments of the post-quantum lane's bridge on Arithmos: a TestnetLedgerBridge whose peer is BSC testnet. */
 export function pqArithmosBridgeArgs(attestors) {
-  const assets = ASSETS.filter((asset) => PQ_LANE.symbols.includes(asset.symbol));
+  const assets = PQ_ASSETS;
   return [
     PQ_LANE.remote.chainId,
     sortAttestors(attestors),

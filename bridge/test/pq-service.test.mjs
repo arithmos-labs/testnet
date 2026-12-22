@@ -92,18 +92,18 @@ test("post-quantum lane: Arithmos (ML-DSA-87) to BSC testnet (ML-DSA-65 on-chain
   }
 
   // Claim on Arithmos, then bridge 40 to the Ledger's ML-DSA-65 address on BSC.
-  await done((await (await onArithmos({ kind: "claim", amount: parseEther("100") })).json()).action.id);
-  const out = (await (await onArithmos({ kind: "bridge", amount: parseEther("40"), peerAccount: account65 })).json()).action;
+  await done((await (await onArithmos({ kind: "claim", amount: parseEther("20") })).json()).action.id);
+  const out = (await (await onArithmos({ kind: "bridge", amount: parseEther("8"), peerAccount: account65 })).json()).action;
   await done(out.id, "delivered");
   let v = await view();
-  assert.equal(v.chains[BSC_TESTNET.chainId].assets.tARITHM.balance, parseEther("40").toString());
-  assert.equal(v.chains[ARITHMOS.chainId].assets.tARITHM.balance, parseEther("60").toString());
+  assert.equal(v.chains[BSC_TESTNET.chainId].assets.tARITHM.balance, parseEther("8").toString());
+  assert.equal(v.chains[ARITHMOS.chainId].assets.tARITHM.balance, parseEther("12").toString());
 
   // A tampered amount fails the ML-DSA-65 check before anything is sent.
-  assert.equal((await onBsc({ kind: "bridge", amount: parseEther("15"), peerAccount: account, tamper: true })).status, 401);
+  assert.equal((await onBsc({ kind: "bridge", amount: parseEther("3"), peerAccount: account, tamper: true })).status, 401);
 
-  // Bring 15 back, signed with ML-DSA-65: the BSC contract verifies it through the precompile.
-  const back = (await (await onBsc({ kind: "bridge", amount: parseEther("15"), peerAccount: account })).json()).action;
+  // Bring 3 back, signed with ML-DSA-65: the BSC contract verifies it through the precompile.
+  const back = (await (await onBsc({ kind: "bridge", amount: parseEther("3"), peerAccount: account })).json()).action;
   assert.equal(back.mldsa, "ML-DSA-65, verified on-chain by BNB Smart Chain");
   assert.equal(back.pq, undefined, "the signature is not echoed back");
   await until(async () => { const r = await (await api(`/api/pq/actions?id=${back.id}`)).json(); return ["confirmed", "delivering", "delivered"].includes(r.action.state); });
@@ -111,17 +111,17 @@ test("post-quantum lane: Arithmos (ML-DSA-87) to BSC testnet (ML-DSA-65 on-chain
   const delivered = await done(back.id, "delivered");
   assert.ok(delivered.sourceTx && delivered.deliveryTx);
   v = await view();
-  assert.equal(v.chains[BSC_TESTNET.chainId].assets.tARITHM.balance, parseEther("25").toString());
-  assert.equal(v.chains[ARITHMOS.chainId].assets.tARITHM.balance, parseEther("75").toString());
+  assert.equal(v.chains[BSC_TESTNET.chainId].assets.tARITHM.balance, parseEther("5").toString());
+  assert.equal(v.chains[ARITHMOS.chainId].assets.tARITHM.balance, parseEther("15").toString());
 
   // The source transaction on BSC carries the post-quantum verification event.
   const receipt = await b.provider.getTransactionReceipt(delivered.sourceTx);
   const verified = receipt.logs.map((log) => { try { return remote.interface.parseLog(log); } catch { return null; } }).find((e) => e?.name === "PostQuantumVerified");
   assert.equal(verified.args.account.toLowerCase(), account65);
 
-  // Withdraw 5 tARITHM on BSC to a wallet, signed with ML-DSA-65.
+  // Withdraw 2 tARITHM on BSC to a wallet, signed with ML-DSA-65.
   const holder = Wallet.createRandom().address;
-  await done((await (await onBsc({ kind: "withdraw", amount: parseEther("5"), recipient: holder })).json()).action.id);
+  await done((await (await onBsc({ kind: "withdraw", amount: parseEther("2"), recipient: holder })).json()).action.id);
   const token = new Contract(cfg.token, ["function balanceOf(address) view returns (uint256)"], b.provider);
-  assert.equal(await token.balanceOf(holder), parseEther("5"));
+  assert.equal(await token.balanceOf(holder), parseEther("2"));
 });

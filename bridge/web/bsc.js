@@ -122,7 +122,8 @@
   async function claim() {
     $("claim").disabled = true;
     try {
-      const record = await signAndSend({ kind: "claim", chainId: ARITHMOS, amount: BigInt(state.config.assets[0].claim) }, "Claim <strong>100 tARITHM</strong> on Arithmos Testnet.", "l-message");
+      const amount = BigInt(state.config.assets[0].claim);
+      const record = await signAndSend({ kind: "claim", chainId: ARITHMOS, amount }, `Claim <strong>${amountText(amount)} tARITHM</strong> on Arithmos Testnet.`, "l-message");
       if (record) { say("l-message", "Claim sent. Waiting for Arithmos…"); watch(record.id, "l-message"); }
     } catch (error) { say("l-message", escape(error.message), "error"); }
     finally { $("claim").disabled = false; }
@@ -169,7 +170,7 @@
       await refresh();
       if (["done", "delivered", "failed"].includes(r.state)) {
         if (r.state === "failed") say(messageId, `Not completed: ${escape(r.error || "refused")}`, "error");
-        else say(messageId, r.kind === "claim" ? "Claimed 100 tARITHM." : `Delivered on ${escape(chain(r.peerChainId).name)}.`);
+        else say(messageId, r.kind === "claim" ? `Claimed ${amountText(r.amount)} tARITHM.` : `Delivered on ${escape(chain(r.peerChainId).name)}.`);
         return;
       }
     }
