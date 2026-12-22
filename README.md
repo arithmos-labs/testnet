@@ -143,7 +143,18 @@ Deployment, in order:
 3. On the machine with the deployer key: `node scripts/deploy-hub.mjs plan`, then `node scripts/deploy-hub.mjs deploy`. It checks the precompile, deploys the hub with the three reserve tokens, pays the tARITHM reserve in, deploys both spokes, gives the relayer 1,000 tARITHM, 1 ETH and 0.1 tBNB for gas, and prints the variables for step 4. Amounts can be changed with `BRIDGE_RESERVE_TARITHM`, `BRIDGE_RELAYER_TARITHM`, `BRIDGE_RELAYER_ETH` and `BRIDGE_RELAYER_TBNB` (0 skips a relayer top-up). Progress is kept in `deployment-hub.json`.
 4. Set `BRIDGE_HUB_ADDRESS`, `BRIDGE_HEGOTA_ADDRESS` and `BRIDGE_BSC_ADDRESS` on the service, and `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` for claims. `BRIDGE_BSC_RPC_URL`, `BRIDGE_HEGOTA_RPC_URL` and `BRIDGE_ARITHMOS_RPC_URL` override the public RPCs.
 
-Status: the code and tests are here; the hub and spokes are not deployed yet. Their addresses will be listed in this section once they are live.
+Live deployment (testnet, 2026-12-22), checked end to end with `scripts/try.mjs` (18 bridges over every route, a send on each chain):
+
+| Contract | Chain | Address |
+| --- | --- | --- |
+| Hub (`TestnetLedgerHub`) | Arithmos Testnet | `0xB23dc6C7b0c80870EB342505b6Aa92fe7b1082Ab` |
+| tArithmETH reserve token | Arithmos Testnet | `0x5234011632cd292Ed2cBdD957F752Af82534BE51` |
+| tArithmBNB reserve token | Arithmos Testnet | `0x3980293710f2d0AdE0F82f6fc9D66627C17473eA` |
+| tArithmUSDC reserve token | Arithmos Testnet | `0x8b6930d0E970B4153f7369442504ecBa5FF9F764` |
+| Spoke (`TestnetLedgerSpoke`) | Hegotá devnet-0 | `0x87BB2107505B919e741d8C76AE49D65AC8df3A26` |
+| Spoke (`PqLedgerSpoke`) | BNB Smart Chain Testnet | `0x951a888113a324e43BB7466369ba4C84ef8f568D` |
+
+Each spoke's ERC-20 for a coin is `tokenOf(asset)` on that spoke. The hub holds 10,000,000 of each coin in reserve.
 
 Retired (no owner, so their balances stay where they are): the Arithmos–Hegotá lane of 2026-12-20 (bridges `0xa1b96770ff265Fc98D8ecee71C865aA73F60CA76` on Arithmos and `0xBa2F638d2614E3BC26253605E3C43994458cD33D` on Hegotá, with tETH and tUSD), the first deployment of that day (`0xFBCcF62354B083f63B6eEBf737C8d4e996922C2E` on Arithmos, `0xa1b96770ff265Fc98D8ecee71C865aA73F60CA76` on Hegotá), and the BNB Smart Chain lane of 2026-12-22 (`0x86792Cf584086139973E5c906197Ba247626E908` on Arithmos, `PqLedgerBridge` `0xFBCcF62354B083f63B6eEBf737C8d4e996922C2E` on BNB Smart Chain Testnet).
 
