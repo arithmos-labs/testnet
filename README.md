@@ -61,6 +61,8 @@ Testnet does not take outside validators and pays no real rewards. Joining the t
 
 [`loadtest/`](loadtest) measures sustained transfer throughput on the testnet with post-quantum seals on. It reads every result back from blocks on the chain, so the numbers can be checked on the explorer.
 
+First run, on two validators with post-quantum seals required: **338.9 TPS sustained for 10 minutes** and **700 TPS peak for 2 minutes**, every transfer included. Blocks, setup and how to check them: [loadtest/RESULTS.md](loadtest/RESULTS.md).
+
 ## Faucet
 
 The faucet sends a fixed amount of tARITHM to each wallet and each client IP once per window. On first start it creates its signing key in its data directory with owner-only access and logs only the public address.

@@ -56,6 +56,10 @@ only last minutes before the fee climbs. Report both, and say which is which.
 - The sender signs and sends from one process. Far from the node, it can become the bottleneck before
   the chain does; the run says so when it happens.
 
+## Results
+
+Testnet results, with the blocks to check them: [RESULTS.md](RESULTS.md).
+
 ## Local check
 
 On a local network of four validators running Arithmos Besu with seals `required`, 2-second blocks and a
