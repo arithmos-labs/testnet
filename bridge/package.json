@@ -1,0 +1,22 @@
+{
+  "name": "arithmos-testnet-bridge",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/compile.mjs && node scripts/build-web.mjs",
+    "test": "node --test --test-timeout=180000 test/*.test.mjs",
+    "start": "node service/server.mjs",
+    "deploy": "node scripts/deploy.mjs"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.5.0",
+    "@noble/post-quantum": "0.8.0",
+    "@theqrl/mldsa87": "2.2.0",
+    "ethers": "6.16.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.0",
+    "ganache": "7.9.2",
+    "solc": "0.8.28"
+  }
+}
